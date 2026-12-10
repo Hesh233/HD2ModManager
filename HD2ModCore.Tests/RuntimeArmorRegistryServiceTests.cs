@@ -953,6 +953,144 @@ public sealed class RuntimeArmorRegistryServiceTests
 		Assert.Empty(await fixture.Service.ReadWorkspaceModelsAsync());
 	}
 
+	/// <summary>
+	/// 回归（2026-12-02）：配置里只要有一套单骨架，整份普通链接就被清成空投影，
+	/// 原生骨架来源（转换2）的映射因此从未进过 wardrobe.links，游戏里毫无反应。
+	/// 现在只摘掉真正交接给 Native First 的行，其余照常发布。
+	/// </summary>
+	[Fact]
+	public async Task Apply_NativeFirstPresent_StillPublishesOrdinaryNativeSkeletonLinks()
+	{
+		await using var fixture = await Fixture.CreateAsync(withCatalog: true);
+		var paths = new StoragePaths(Path.Combine(fixture.Root, "app"));
+		// 件表：10 = 单骨架交接目标，20 = 原生骨架来源要覆盖的目标。
+		await using (var connection = new SqliteConnection($"Data Source={paths.DbPath};Pooling=False"))
+		{
+			await connection.OpenAsync();
+			await using var command = connection.CreateCommand();
+			command.CommandText = """
+				CREATE TABLE game_data_authority_pieces (
+					item_id INTEGER, raw_body_type INTEGER, body_variant INTEGER, slot INTEGER,
+					part_kind INTEGER, piece_type INTEGER, weight INTEGER, tone_variations INTEGER,
+					unit_type_id INTEGER, unit_file_id INTEGER);
+				INSERT INTO game_data_authority_pieces VALUES
+					(10, 3, 3, 3, 0, 0, 0, 0, -2259526030728936129, 101),
+					(20, 3, 3, 3, 0, 0, 0, 0, -2259526030728936129, 201);
+				""";
+			await command.ExecuteNonQueryAsync();
+		}
+		SqliteConnection.ClearAllPools();
+
+		// 一个真实的单骨架 Mod：目录里必须有 single-hd2-bind.json，分类器才认。
+		var singleDirectory = Path.Combine(paths.ModsDirectory, "single");
+		Directory.CreateDirectory(singleDirectory);
+		var singleModel = new RuntimeArmorRegistryModel("single", null);
+		await File.WriteAllTextAsync(
+			Path.Combine(singleDirectory, VpkCustomModelFile.FileName),
+			System.Text.Json.JsonSerializer.Serialize(
+				singleModel, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+		var payload = ModNodePayloadLayout.GetVpkPatchDirectory(singleDirectory);
+		Directory.CreateDirectory(payload);
+		await File.WriteAllTextAsync(Path.Combine(payload, "single-hd2-bind.json"), "{}");
+
+		const string nativeKey = NativeSkeletonSourceCatalog.ModelKeyPrefix + "0123456789abcdef";
+		// 原生骨架来源的件表存的是注册表原始身形编码：3 = 共用行。
+		var nativeModel = new RuntimeArmorRegistryModel(nativeKey, 30,
+			[new RuntimeArmorRegistryModelPiece(3, "00000000000002bc", 3, 0)], "转换2");
+		// 两个模型都带 SourceItemId ⇒ 不走"按已部署 unit 裁剪素体"的分支，本用例只验证发布口径。
+		var firstModel = new RuntimeArmorRegistryModel("single", 10,
+			[new RuntimeArmorRegistryModelPiece(3, "0000000000000064", 3, 0)]);
+
+		var data = Path.Combine(fixture.Root, "data");
+		Directory.CreateDirectory(data);
+		var initial = await fixture.Service.ReadSnapshotAsync();
+		await fixture.Service.ApplyAsync(initial.Fingerprint, true,
+			[new RuntimeArmorRegistryMapping(10, null, "single"),
+			 new RuntimeArmorRegistryMapping(20, null, nativeKey)],
+			[firstModel, nativeModel], [], [], gameDataDirectory: data);
+
+		var linksPath = Path.Combine(fixture.RegistryRoot, WardrobeLinkCompiler.FileName);
+		var text = await File.ReadAllTextAsync(linksPath);
+		// 普通行照常发布：20 的 unit 指向来源 unit。
+		Assert.Contains("link=00000000000000c9,00000000000002bc", text, StringComparison.Ordinal);
+		// 交接目标（10）仍然不进普通链接。
+		Assert.DoesNotContain("link=0000000000000065", text, StringComparison.Ordinal);
+		Assert.Contains("enabled=true", text, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// 回归（2026-12-02）：目标护甲与单骨架交接目标**共用原生 Unit** 时，普通链接仍要发布。
+	/// <para>
+	/// 一层护甲普遍与它的换色/同模条目共用 Unit（实测 FS-38、B-08、CE-74 共用 17 件，
+	/// 还有一件通用件被 104 套共用），旧实现按"目标件与保护集有交集"直接 throw，
+	/// 异常又被 catch 吞掉 → 「转换2」的 43 条链接一条都没进 wardrobe.links。
+	/// </para>
+	/// <para>
+	/// 现在的口径：真实 unit → 真实 unit 照发；**只有"缺槽位要隐藏"这一类写入**才让位，
+	/// 改成自链接（隐藏受保护 Unit 会让运行时认证 assert 失败）。
+	/// </para>
+	/// </summary>
+	[Fact]
+	public async Task Apply_TargetSharesProtectedUnits_StillPublishesNativeSkeletonLinks()
+	{
+		await using var fixture = await Fixture.CreateAsync(withCatalog: true);
+		var paths = new StoragePaths(Path.Combine(fixture.Root, "app"));
+		// 10 = 单骨架交接目标（拥有 unit 101）；20 = 原生骨架来源要覆盖的目标，
+		// 它与 10 共用 101，这是"换色同模条目"的真实形态。
+		await using (var connection = new SqliteConnection($"Data Source={paths.DbPath};Pooling=False"))
+		{
+			await connection.OpenAsync();
+			await using var command = connection.CreateCommand();
+			command.CommandText = """
+				CREATE TABLE game_data_authority_pieces (
+					item_id INTEGER, raw_body_type INTEGER, body_variant INTEGER, slot INTEGER,
+					part_kind INTEGER, piece_type INTEGER, weight INTEGER, tone_variations INTEGER,
+					unit_type_id INTEGER, unit_file_id INTEGER);
+				INSERT INTO game_data_authority_pieces VALUES
+					(10, 3, 3, 3, 0, 0, 0, 0, -2259526030728936129, 101),
+					(20, 3, 3, 3, 0, 0, 0, 0, -2259526030728936129, 201),
+					(20, 3, 3, 1, 0, 0, 0, 0, -2259526030728936129, 101);
+				""";
+			await command.ExecuteNonQueryAsync();
+		}
+		SqliteConnection.ClearAllPools();
+
+		var singleDirectory = Path.Combine(paths.ModsDirectory, "single");
+		Directory.CreateDirectory(singleDirectory);
+		await File.WriteAllTextAsync(
+			Path.Combine(singleDirectory, VpkCustomModelFile.FileName),
+			System.Text.Json.JsonSerializer.Serialize(
+				new RuntimeArmorRegistryModel("single", null),
+				new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+		var payload = ModNodePayloadLayout.GetVpkPatchDirectory(singleDirectory);
+		Directory.CreateDirectory(payload);
+		await File.WriteAllTextAsync(Path.Combine(payload, "single-hd2-bind.json"), "{}");
+
+		const string nativeKey = NativeSkeletonSourceCatalog.ModelKeyPrefix + "fedcba9876543210";
+		var nativeModel = new RuntimeArmorRegistryModel(nativeKey, 30,
+			[new RuntimeArmorRegistryModelPiece(3, "00000000000002bc", 3, 0)], "转换2");
+		var firstModel = new RuntimeArmorRegistryModel("single", 10,
+			[new RuntimeArmorRegistryModelPiece(3, "0000000000000064", 3, 0)]);
+
+		var data = Path.Combine(fixture.Root, "data");
+		Directory.CreateDirectory(data);
+		var initial = await fixture.Service.ReadSnapshotAsync();
+		await fixture.Service.ApplyAsync(initial.Fingerprint, true,
+			[new RuntimeArmorRegistryMapping(10, null, "single"),
+			 new RuntimeArmorRegistryMapping(20, null, nativeKey)],
+			[firstModel, nativeModel], [], [], gameDataDirectory: data);
+
+		var text = await File.ReadAllTextAsync(Path.Combine(fixture.RegistryRoot, WardrobeLinkCompiler.FileName));
+		// 有来源件的格子照发真实覆盖——这就是用户要的外观。
+		Assert.Contains("link=00000000000000c9,00000000000002bc", text, StringComparison.Ordinal);
+		// 共用 / 受保护的原生 Unit 绝不能被隐藏。
+		Assert.DoesNotContain("link=0000000000000065,def7dc54e86d6054", text, StringComparison.Ordinal);
+		Assert.DoesNotContain("link=00000000000000c9,def7dc54e86d6054", text, StringComparison.Ordinal);
+		// 受保护 Unit 的"缺槽位"只能自链接（= 不覆盖），不能指向隐藏 Unit。
+		if (NativeFirstArmorMode.Enabled)
+			Assert.Contains("link=0000000000000065,0000000000000065", text, StringComparison.Ordinal);
+	}
+
 	// 素体必须至少有一个 piece 才算有效结构，所以给一个最小可用的 body/slot/unit。
 	private static RuntimeArmorRegistryModel Model(string key) => new(
 		key,

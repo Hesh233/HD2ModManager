@@ -52,6 +52,7 @@ public partial class ModDetailsPageViewModel
         // 「用来源重构建」从 VPK 动作卡移到这里：它是 patch 级动作，而动作卡留给"这个 Mod 有什么"。
         // 只有**根上有来源 .vpk** 的 Mod 才有它 —— 转出来的分件模组没有来源包，重构建无从谈起。
         PageActions.Add(new PageActionViewModel(PageActionKind.RebuildVpk, "用来源重构建", RebuildVpkCommand, order: 40));
+        PageActions.Add(new PageActionViewModel(PageActionKind.IndependentSkeleton, "更新独立骨架", UpdateIndependentSkeletonCommand, order: 41));
         PageActions.Add(new PageActionViewModel(PageActionKind.PatchRebuild, "重构 patch", RebuildSameKeyCommand, order: 71));
         // 复制成独立命名空间的变体：两套外观能同时部署。只对 sectional / vpk2patch 类有意义。
         PageActions.Add(new PageActionViewModel(PageActionKind.CloneVariant, "复制为变体", CloneVariantCommand, order: 72));
@@ -73,6 +74,7 @@ public partial class ModDetailsPageViewModel
                 // 重构建对两档 sectional 系列都成立：有来源 .vpk 走 VPK 转换机，
                 // 有转换依据（sectional-source.json）走 legacy2sectional。
                 PageActionKind.RebuildVpk => HasRebuildSource,
+                PageActionKind.IndependentSkeleton => CanUpdateIndependentSkeleton,
                 PageActionKind.Fix or PageActionKind.CrossArmor or PageActionKind.Compact
                     or PageActionKind.Package or PageActionKind.Helmet or PageActionKind.Merge
                     => ShowPatchTools,

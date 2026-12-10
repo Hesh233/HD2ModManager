@@ -301,6 +301,21 @@ public partial class ModDetailsPageViewModel : IWardrobeTreeToggleStore
 		set
 		{
 			if (_vpkFile.HeadMergeIntoBody == value) return;
+			var hasBlink = TryGetCurrentNode(out var node)
+				&& VpkOfflineBlinkBuildService.HasBinding(Path.Combine(_library.ModsRootDirectory, node.RelativePath));
+			if (_headMergeChanging || (_vpkBusy && hasBlink))
+			{
+				VpkComponentStatus = "上一个操作还在运行，请完成后再切换头身合并。";
+				OnPropertyChanged();
+				return;
+			}
+			if (hasBlink && System.Windows.MessageBox.Show("切换头身合并将丢失当前眨眼表情，即使切换回来也不会恢复。确定切换？",
+					"切换头身合并", System.Windows.MessageBoxButton.OKCancel, System.Windows.MessageBoxImage.Warning,
+					System.Windows.MessageBoxResult.Cancel) != System.Windows.MessageBoxResult.OK)
+			{
+				OnPropertyChanged();
+				return;
+			}
 			_vpkFile = _vpkFile with { HeadMergeIntoBody = value };
 			OnPropertyChanged();
 			_ = ApplyHeadMergeAsync(value);
@@ -312,6 +327,8 @@ public partial class ModDetailsPageViewModel : IWardrobeTreeToggleStore
 		get => _vpkStatus;
 		private set => SetVpkStatus(value);
 	}
+
+	private bool _headMergeChanging;
 
 	/// <summary>
 	/// 卡片不再显示状态行（那张卡要保持静态），所以这里把每一条状态都**同时**送进消息中心，
@@ -602,8 +619,11 @@ public partial class ModDetailsPageViewModel : IWardrobeTreeToggleStore
 			else VpkComponentStatus = stage;
 		}
 
+		var mappingShell=System.Windows.Application.Current?.MainWindow?.DataContext as ShellViewModel;
+		var mappingLocked=false;
 		try
 		{
+			if(mappingShell is not null)mappingLocked=await mappingShell.BeginExistingArmorRegistryWorkspaceEditAsync();
 			// 换甲同样把当前勾选一起烘进去：换目标与改开关是同一件事的两半，
 			// 分开做会出现"换了目标、开关却回到全开"。
 			var outcome = await ModCompileService.CompileAsync(
@@ -665,7 +685,7 @@ public partial class ModDetailsPageViewModel : IWardrobeTreeToggleStore
 					+ (warnings.Count > 2 ? $"（另有 {warnings.Count - 2} 条）" : string.Empty);
 			task?.SetOutputArtifacts(directory, null);
 			if (warnings.Count != 0) task?.UpdateStage($"注意：{warnings[0]}");
-			task?.MarkCompleted();
+
 			SetVpkStatus(summary + warningText,
 				warnings.Count == 0 ? NotificationLevel.Info : NotificationLevel.Warning,
 				warnings.Count == 0 ? 10 : 20);
@@ -673,6 +693,28 @@ public partial class ModDetailsPageViewModel : IWardrobeTreeToggleStore
 			await _library.InvalidateContentNodeAsync(node.Id, CancellationToken.None).ConfigureAwait(true);
 			await _library.RefreshCommittedContentAsync([node.Id], ModContentChangeKind.Changed,
 				alreadyInvalidated: true, cancellationToken: CancellationToken.None).ConfigureAwait(true);
+			var independent=IndependentSkeletonWorkflowService.TryResolveModel(_library,node,out _);
+			if(independent)
+			{
+				// 产物（Overwrite/wardrobe）已经落盘，这一步失败不是"换甲没发生"：必须说清楚
+				// 是哪一步没同步，并且写日志——否则用户只看到一句"换甲失败"，配置里还是旧配套。
+				try
+				{
+					await IndependentSkeletonWorkflowService.SynchronizeAfterTargetChangeAsync(_library,_profiles,_derivedState.InformationCenter,
+						node,target.ArchiveId,Report,CancellationToken.None).ConfigureAwait(true);
+				}
+				catch (Exception exception) when (exception is IOException or InvalidOperationException or InvalidDataException)
+				{
+					LogService.Error($"换甲后配套/目标映射同步失败：Mod={node.Metadata.Name}，目标={target.DisplayName}，"
+						+ $"产物已换到 {target.ArchiveId}，但独立骨架配套未同步。错误={exception}");
+					task?.MarkFailed("配套同步失败：" + exception.Message);
+					SetVpkStatus(summary+warningText+" 但独立骨架配套/目标映射同步失败，配置仍是旧配套；请查看日志后重试。",
+						NotificationLevel.Error,25);
+					return;
+				}
+			}
+			task?.MarkCompleted();
+			SetVpkStatus(summary+warningText+(independent?" 配套/目标映射同步完成；请应用配置后再测试。":" 请应用配置后再测试。"),warnings.Count==0?NotificationLevel.Info:NotificationLevel.Warning,15);
 			// **不重载整页**：树与组件取自**权威侧**（sectional 的 section 表），
 			// 换甲只改 `Overwrite/` 里那份产物，权威侧一个字节都没动。
 			// 以前这里重载一次，整列组件树 + 材质列表被重建，卡面就抖一下。
@@ -684,12 +726,19 @@ public partial class ModDetailsPageViewModel : IWardrobeTreeToggleStore
 		}
 		catch (Exception exception) when (exception is IOException or InvalidOperationException or InvalidDataException)
 		{
+			LogService.Error($"换甲失败：Mod={node.Metadata.Name}，目标={target.DisplayName}，错误={exception}");
 			task?.MarkFailed(exception.Message);
 			VpkComponentStatus = "换甲失败：" + exception.Message;
 		}
 		finally
 		{
 			_vpkBusy = false;
+			if(mappingLocked && mappingShell is not null)
+			{
+				mappingShell.EndArmorRegistryWorkspaceEdit();
+				try { await mappingShell.ReloadArmorRegistryWorkspaceAsync(); }
+				catch(Exception reloadError) { LogService.Warn("刷新护甲映射页失败（工作区提交保持）："+reloadError.Message); }
+			}
 		}
 	}
 
@@ -877,117 +926,140 @@ public partial class ModDetailsPageViewModel : IWardrobeTreeToggleStore
 		if (!TryGetCurrentNode(out var node)) return;
 		var directory = Path.Combine(_library.ModsRootDirectory, node.RelativePath);
 
-		try
+		var blinkInvalidated = false;
+		var published = false;
+		_headMergeChanging = true;
+		try { await ApplyCoreAsync().ConfigureAwait(true); }
+		finally
 		{
-			await VpkModWardrobeService.WriteAsync(directory, _vpkFile).ConfigureAwait(true);
-		}
-		catch (Exception exception) when (exception is IOException or InvalidOperationException)
-		{
-			VpkComponentStatus = "保存头身合并开关失败：" + exception.Message;
-			return;
-		}
-
-		if (_vpkBusy)
-		{
-			SetVpkStatus("头身合并已保存；上一个操作还在跑，请等它结束后点「应用」重新生成。", notify: false);
-			return;
+			try { if (blinkInvalidated && !published) await PublishAsync().ConfigureAwait(true); }
+			finally { _headMergeChanging = false; }
 		}
 
-		var targets = ResolveApplyTargets(directory);
-		if (targets is null)
+		async Task PublishAsync()
 		{
-			SetVpkStatus(
-				enabled
-					? "已开启头身合并：这个 Mod 还没选过目标护甲，下次「切换」时生效。"
-					: "已关闭头身合并：这个 Mod 还没选过目标护甲，下次「切换」时生效。",
-				notify: false);
-			return;
-		}
-
-		_vpkBusy = true;
-		// 头身合并要重跑一次换甲（几分钟）：过程同样走消息中心，卡片只留结论。
-		var task = _backgroundTasks?.Enqueue(
-			BackgroundTaskKind.RebuildVpk,
-			enabled ? "开启头身合并" : "关闭头身合并",
-			node.Metadata.Name,
-			origin: "Mod 详情",
-			userVisibleReason: "改变头画在哪一件装备上，必须按新方案重新生成一次换甲产物。",
-			suggestedAction: "完成后重启游戏生效。",
-			presentation: BackgroundTaskPresentation.Foreground);
-		var cancellation = task?.CancellationToken ?? CancellationToken.None;
-		task?.MarkRunning(enabled ? "正在把头并进身体…" : "正在把头放回头盔套件…");
-
-		void Report(string stage)
-		{
-			if (task is not null) task.UpdateStage(stage);
-			else VpkComponentStatus = stage;
-		}
-
-		try
-		{
-			var outcome = await ModCompileService.CompileAsync(
-				node.Id.Value.ToString("N"),
-				directory,
-				new VpkHostContext(SettingsService.GetGameDataFolder(), SettingsService.CreateStoragePaths()),
-				targets,
-				_vpkFile.State.Disabled,
-				Report,
-				cancellation,
-				headMergeIntoBody: enabled).ConfigureAwait(true);
-
-			if (!outcome.Ok)
-			{
-				var error = outcome.Error ?? "头身合并切换失败。";
-				task?.MarkFailed(error);
-				SetVpkStatus(error, NotificationLevel.Error, 20);
-				return;
-			}
-
-			// 说什么由**实际结果**决定，而不是由开关状态决定。
-			// 开关打开却什么也没合并（目标是自己素体 / 目标胸部只有一层 / 没有配套头盔）时，
-			// 一句"已开启"会让用户下次进游戏发现没变化，然后再也不信这个开关。
-			// 自身素体与换甲两条路现在都填 HeadMerge，所以**不再按 Rekeyed 分叉**——
-			// 那种分叉正是"开关翻了、界面说已开启、游戏里没变化"的来源。
-			var summary = outcome.Rekey?.HeadMerge switch
-			{
-				"applied" => outcome.Rekeyed
-					? "头身合并已开启：头并进护甲，头盔 item 不再有模型。"
-					: "头身合并已开启：头件已挂到胸部槽位（具体层号见消息中心）。",
-				"single-layer" => "开关已记录，但这一次没有合并：目标胸部槽位装不下「身体 + 头」两件几何。",
-				"no-helmet-kit" => "开关已记录，但当前目标没有配套头盔归档，无从合并。",
-				_ => enabled
-					? "头身合并没有生效（原因见消息中心）。"
-					: "头身合并已关闭：头回到头盔套件。",
-			};
-			var warningText = (outcome.Rekey?.Warnings ?? Array.Empty<string>()).Count == 0
-				? string.Empty
-				: " " + string.Join(" ", (outcome.Rekey?.Warnings ?? Array.Empty<string>()).Take(2))
-					+ ((outcome.Rekey?.Warnings ?? Array.Empty<string>()).Count > 2 ? $"（另有 {(outcome.Rekey?.Warnings ?? Array.Empty<string>()).Count - 2} 条）" : string.Empty);
-			task?.SetOutputArtifacts(directory, null);
-			if ((outcome.Rekey?.Warnings ?? Array.Empty<string>()).Count != 0) task?.UpdateStage($"注意：{(outcome.Rekey?.Warnings ?? Array.Empty<string>())[0]}");
-			task?.MarkCompleted();
-			SetVpkStatus(summary + warningText);
-
 			await _library.InvalidateContentNodeAsync(node.Id, CancellationToken.None).ConfigureAwait(true);
 			await _library.RefreshCommittedContentAsync([node.Id], ModContentChangeKind.Changed,
 				alreadyInvalidated: true, cancellationToken: CancellationToken.None).ConfigureAwait(true);
-			// **不重载整页**：这次编译只改了 `Overwrite/custom-model.json`，
-			// 组件树（取自权威 sectional）与材质列表都没变。重载会把它们重建一遍，
-			// 表现就是"每翻一次开关，卡面跟着抖一下"。
+			published = true;
 		}
-		catch (OperationCanceledException)
+
+		async Task ApplyCoreAsync()
 		{
-			task?.MarkCanceled();
-			VpkComponentStatus = "头身合并切换已取消。";
-		}
-		catch (Exception exception) when (exception is IOException or InvalidOperationException or InvalidDataException)
-		{
-			task?.MarkFailed(exception.Message);
-			VpkComponentStatus = "头身合并切换失败：" + exception.Message;
-		}
-		finally
-		{
-			_vpkBusy = false;
+			try
+			{
+				blinkInvalidated = VpkOfflineBlinkBuildService.Invalidate(directory);
+				await VpkModWardrobeService.WriteAsync(directory, _vpkFile).ConfigureAwait(true);
+			}
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+			{
+				VpkComponentStatus = "保存头身合并开关失败：" + exception.Message;
+				return;
+			}
+
+			if (_vpkBusy)
+			{
+				SetVpkStatus("头身合并已保存；上一个操作还在跑，请等它结束后点「应用」重新生成。", notify: false);
+				return;
+			}
+
+			var targets = ResolveApplyTargets(directory);
+			if (targets is null)
+			{
+				SetVpkStatus(
+					enabled
+						? "已开启头身合并：这个 Mod 还没选过目标护甲，下次「切换」时生效。"
+						: "已关闭头身合并：这个 Mod 还没选过目标护甲，下次「切换」时生效。",
+					notify: false);
+				return;
+			}
+
+			_vpkBusy = true;
+			// 头身合并要重跑一次换甲（几分钟）：过程同样走消息中心，卡片只留结论。
+			var task = _backgroundTasks?.Enqueue(
+				BackgroundTaskKind.RebuildVpk,
+				enabled ? "开启头身合并" : "关闭头身合并",
+				node.Metadata.Name,
+				origin: "Mod 详情",
+				userVisibleReason: "改变头画在哪一件装备上，必须按新方案重新生成一次换甲产物。",
+				suggestedAction: "完成后重启游戏生效。",
+				presentation: BackgroundTaskPresentation.Foreground);
+			var cancellation = task?.CancellationToken ?? CancellationToken.None;
+			task?.MarkRunning(enabled ? "正在把头并进身体…" : "正在把头放回头盔套件…");
+
+			void Report(string stage)
+			{
+				if (task is not null) task.UpdateStage(stage);
+				else VpkComponentStatus = stage;
+			}
+
+			try
+			{
+				var outcome = await ModCompileService.CompileAsync(
+					node.Id.Value.ToString("N"),
+					directory,
+					new VpkHostContext(SettingsService.GetGameDataFolder(), SettingsService.CreateStoragePaths()),
+					targets,
+					_vpkFile.State.Disabled,
+					Report,
+					cancellation,
+					headMergeIntoBody: enabled).ConfigureAwait(true);
+
+				if (!outcome.Ok)
+				{
+					var error = outcome.Error ?? "头身合并切换失败。";
+					task?.MarkFailed(error);
+					SetVpkStatus(error, NotificationLevel.Error, 20);
+					return;
+				}
+
+				// 说什么由**实际结果**决定，而不是由开关状态决定。
+				// 开关打开却什么也没合并（目标是自己素体 / 目标胸部只有一层 / 没有配套头盔）时，
+				// 一句"已开启"会让用户下次进游戏发现没变化，然后再也不信这个开关。
+				// 自身素体与换甲两条路现在都填 HeadMerge，所以**不再按 Rekeyed 分叉**——
+				// 那种分叉正是"开关翻了、界面说已开启、游戏里没变化"的来源。
+				var summary = outcome.Rekey?.HeadMerge switch
+				{
+					"applied" => outcome.Rekeyed
+						? "头身合并已开启：头并进护甲，头盔 item 不再有模型。"
+						: "头身合并已开启：头件已挂到胸部槽位（具体层号见消息中心）。",
+					"single-layer" => "开关已记录，但这一次没有合并：目标胸部槽位装不下「身体 + 头」两件几何。",
+					"no-helmet-kit" => "开关已记录，但当前目标没有配套头盔归档，无从合并。",
+					_ => enabled
+						? "头身合并没有生效（原因见消息中心）。"
+						: "头身合并已关闭：头回到头盔套件。",
+				};
+				var warningText = (outcome.Rekey?.Warnings ?? Array.Empty<string>()).Count == 0
+					? string.Empty
+					: " " + string.Join(" ", (outcome.Rekey?.Warnings ?? Array.Empty<string>()).Take(2))
+						+ ((outcome.Rekey?.Warnings ?? Array.Empty<string>()).Count > 2 ? $"（另有 {(outcome.Rekey?.Warnings ?? Array.Empty<string>()).Count - 2} 条）" : string.Empty);
+				task?.SetOutputArtifacts(directory, null);
+				if ((outcome.Rekey?.Warnings ?? Array.Empty<string>()).Count != 0) task?.UpdateStage($"注意：{(outcome.Rekey?.Warnings ?? Array.Empty<string>())[0]}");
+				task?.MarkCompleted();
+				var syncHint = IndependentSkeletonWorkflowService.ModelPayload(directory) is not null
+					? " 若使用单骨架配套，请先在配置页点「骨架和物理配置同步」，再点「应用到游戏」。"
+					: string.Empty;
+				SetVpkStatus(summary + warningText + syncHint);
+
+				await PublishAsync().ConfigureAwait(true);
+				// **不重载整页**：这次编译只改了 `Overwrite/custom-model.json`，
+				// 组件树（取自权威 sectional）与材质列表都没变。重载会把它们重建一遍，
+				// 表现就是"每翻一次开关，卡面跟着抖一下"。
+			}
+			catch (OperationCanceledException)
+			{
+				task?.MarkCanceled();
+				VpkComponentStatus = "头身合并切换已取消。";
+			}
+			catch (Exception exception) when (exception is IOException or InvalidOperationException or InvalidDataException)
+			{
+				task?.MarkFailed(exception.Message);
+				VpkComponentStatus = "头身合并切换失败：" + exception.Message;
+			}
+			finally
+			{
+				_vpkBusy = false;
+			}
 		}
 	}
 

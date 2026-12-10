@@ -477,7 +477,13 @@ public sealed class ArmorRegistryPageViewModel : FullWorkspacePageViewModel
 			// （见 CustomModelOwnershipService）。有未保存改动时**跳过**——那份旧文档
 			// 稍后会被整份写回，现在删掉的记录会被它复活，删了也没意义；
 			// 等那次保存落盘之后，下一次刷新自然会对上。
-			if (!HasChanges) await PruneOrphanCustomModelsAsync(isWarmUp).ConfigureAwait(true);
+			if (!HasChanges)
+			{
+				// 原生骨架来源先登记，再对素体账：对账把"没有 custom-model.json"的素体当孤儿，
+				// 而这类来源本来就没有那个文件（它的凭证是 Mod 目录里的 patch）。
+				await SyncNativeSkeletonSourcesAsync(isWarmUp).ConfigureAwait(true);
+				await PruneOrphanCustomModelsAsync(isWarmUp).ConfigureAwait(true);
+			}
 
 			var core = await Task.Run(LoadCatalogCoreAsync).ConfigureAwait(true);
 			if (core is not { } loaded) return;
@@ -542,6 +548,44 @@ public sealed class ArmorRegistryPageViewModel : FullWorkspacePageViewModel
 	/// 预热阶段（<paramref name="isWarmUp"/>）照样对账，但**不弹提示**：那时用户还没打开这个页面。
 	/// </para>
 	/// </summary>
+	/// <summary>
+	/// 把"直接改写原生护甲 unit"的 Mod（原生骨架转换产物，如「转换2」）登记成视觉来源。
+	/// <para>
+	/// 这类 Mod 没有 <c>custom-model.json</c>，以前在视觉来源里完全看不到；登记之后它和
+	/// 自定义素体一样列在左栏，映射编译仍走普通链接（来源物品 = 它替换的那套原生护甲）。
+	/// </para>
+	/// </summary>
+	private async Task<NativeSkeletonSourceSyncReport> SyncNativeSkeletonSourcesAsync(bool isWarmUp)
+	{
+		try
+		{
+			// 与 LoadCatalogCoreAsync 同一条口径：先等挂起的自动保存落盘，否则这里读到的是
+			// 旧工作区，写回去会把用户刚改的那一版盖掉。
+			if (PendingWorkspaceSaves.TryGetValue(service.WorkspacePath, out var pending))
+				await pending.ConfigureAwait(true);
+			var report = await NativeSkeletonSourceService
+				.SyncAsync(service, SettingsService.CreateStoragePaths())
+				.ConfigureAwait(true);
+			if (report.Describe() is { } message)
+			{
+				LogService.Info("护甲映射原生骨架来源：" + message);
+				// 扫描不可用（索引缺失、库读不出来）只记日志：这不是用户操作失败，
+				// 预热阶段更不该为一个"来源暂时没列出来"弹警告。
+				if (!isWarmUp && report.BlockedReason is null)
+					notifications.Show(message, NotificationLevel.Info, TimeSpan.FromSeconds(10), "护甲注册");
+			}
+			return report;
+		}
+		catch (Exception exception) when (exception is IOException
+			or UnauthorizedAccessException
+			or InvalidDataException
+			or InvalidOperationException)
+		{
+			LogService.Warn($"原生骨架来源登记失败（不影响其它映射）：{exception.Message}");
+			return NativeSkeletonSourceSyncReport.Empty;
+		}
+	}
+
 	private async Task<CustomModelReconcileReport> PruneOrphanCustomModelsAsync(bool isWarmUp)
 	{
 		try
@@ -657,6 +701,11 @@ public sealed class ArmorRegistryPageViewModel : FullWorkspacePageViewModel
 		foreach (var model in modelDefinitions)
 		{
 			var syntheticId = SyntheticModelItemId(model.Key);
+			// 原生骨架来源（如「转换2」）的件表来自它替换的那套原生装备，类型也跟着那套走：
+			// 头盔来源不该在「仅护甲」筛选里出现，配对时也要能认出它是头盔。
+			var baseKit = model.SourceItemId is { } baseItemId
+				? cachedCatalog.FirstOrDefault(item => item.ItemId == baseItemId)
+				: null;
 			// 名字只认库里 Mod 的当前名字：素体是 Mod 的产物，不该再有第二个名字——
 			// 以前它沿用转换时写进 custom-model.json 的名字，Mod 在库里一改名两边就对不上，
 			// 用户在库里根本搜不到护甲页里那条素体。找不到所属 Mod 时才退回登记的名字。
@@ -665,7 +714,10 @@ public sealed class ArmorRegistryPageViewModel : FullWorkspacePageViewModel
 				customModelOwnerNames.TryGetValue(model.Key, out var ownerName) && !string.IsNullOrWhiteSpace(ownerName)
 					? ownerName
 					: model.Name ?? model.Key,
-				model.Key);
+				model.Key,
+				baseKit?.KitKind ?? GameDataEquipmentKitKind.Armor,
+				baseKit?.SetId ?? 0,
+				baseKit?.DlcId ?? 0);
 		}
 		modelMappings = [];
 		pieceOverrides = snapshot.Document.PieceOverrideDefinitions;
@@ -1332,11 +1384,13 @@ public sealed class ArmorRegistryPageViewModel : FullWorkspacePageViewModel
 				null);
 		foreach (var item in Providers)
 			item.SetRolePresentation(
-				item.IsCustomModel
-					? "自定义视觉来源"
-					: item.IsCombined
-						? "组合视觉来源"
-						: item.IsHelmet ? "头盔视觉来源" : "护甲视觉来源",
+				item.IsNativeSkeleton
+					? "原生骨架来源"
+					: item.IsCustomModel
+						? "自定义视觉来源"
+						: item.IsCombined
+							? "组合视觉来源"
+							: item.IsHelmet ? "头盔视觉来源" : "护甲视觉来源",
 				Mappings.Count(mapping => item.MemberItemIds.Contains(mapping.Source.ItemId)));
 
 		OnPropertyChanged(nameof(ProvidersSummary));
@@ -1613,6 +1667,80 @@ public sealed class ArmorRegistryPageViewModel : FullWorkspacePageViewModel
 		}
 	}
 
+	/// <summary>
+	/// 单骨架模型的映射目标只选到半边时，把配套的身体护甲补成一条目标（不锁死用户选的那半边）。
+	/// <para>
+	/// <b>为什么不再拦截。</b>单骨架是一整具身体，运行时交接要的是"这套装备"的原生身体；
+	/// 用户在映射页选中「仅头盔」在语义上就是这套装备，把他挡回去（"只能映射到身体护甲"）
+	/// 只会让整份映射应用失败、连累同一配置里的其它模型。
+	/// </para>
+	/// <para>
+	/// 补的那件护甲由 <see cref="NativeFirstArmorTargetResolver"/> 按索引判定（同一 (dlc, set) →
+	/// 同套重复登记 → 同 dlc 同名），和部署期用的是同一份判定。补不上时保留原目标并提示：
+	/// 部署期只会跳过这一条并记警告，不会让整份配置失败。
+	/// </para>
+	/// </summary>
+	private async Task ComplementSingleSkeletonTargetsAsync(IReadOnlySet<string> nativeFirstKeys)
+	{
+		if (nativeFirstKeys.Count == 0 || Mappings.Count == 0) return;
+		var halves = Mappings
+			.Where(row => row.Source.IsCustomModel
+				&& row.ModelKey is not null
+				&& nativeFirstKeys.Contains(row.ModelKey)
+				&& !row.Target.IsUnknown
+				&& row.Target.KitKind is GameDataEquipmentKitKind.Helmet or GameDataEquipmentKitKind.Cape)
+			.ToArray();
+		if (halves.Length == 0) return;
+		var paths = SettingsService.CreateStoragePaths();
+		var added = new List<string>();
+		var unpaired = new List<string>();
+		foreach (var row in halves)
+		{
+			var armorId = await NativeFirstArmorTargetResolver
+				.ResolveBodyArmorAsync(paths, row.Target.ItemId)
+				.ConfigureAwait(true);
+			var reason = armorId is null
+				? "索引里找不到同一套的身体护甲"
+				: !Choices.TryGetValue(armorId.Value, out _)
+					? $"配套护甲 {armorId.Value} 不在当前护甲目录里"
+					: Mappings.Any(mapping => mapping.Target.ItemId == armorId.Value && mapping.Source.ItemId != row.Source.ItemId)
+						? "配套护甲已经被另一条映射占用"
+						// 补上去会形成"视觉来源同时是映射目标"的链式关系（apply 会直接拒绝），这里先避开。
+						: Mappings.Any(mapping => mapping.Source.ItemId == armorId.Value)
+							? "配套护甲同时是另一条映射的视觉来源"
+							: null;
+			if (reason is not null)
+			{
+				unpaired.Add($"「{row.Target.Name}」{reason}");
+				continue;
+			}
+			// 已经有指向这件护甲的目标就不重复加。
+			if (Mappings.Any(mapping => mapping.Source.ItemId == row.Source.ItemId
+				&& mapping.Target.ItemId == armorId!.Value)) continue;
+			var armorChoice = Choices[armorId!.Value];
+			Mappings.Add(new RuntimeArmorMappingRowViewModel(armorChoice, row.Source, row.ModelKey));
+			added.Add($"「{row.Source.Name}」补上「{armorChoice.Name}」");
+		}
+		if (added.Count > 0)
+		{
+			var summary = string.Join("；", added.Take(4)) + (added.Count > 4 ? $" 等 {added.Count} 条" : string.Empty);
+			LogService.Info($"单骨架映射目标已补齐配套护甲：{summary}");
+			notifications.Show(
+				$"已为单骨架补齐配套护甲：{summary}。单骨架是一整具身体，选中头盔/披风时按同一套补上身体护甲。",
+				NotificationLevel.Info,
+				TimeSpan.FromSeconds(8),
+				"护甲注册");
+			RebuildProjections();
+		}
+		if (unpaired.Count > 0)
+			notifications.Show(
+				$"这些目标没能补上配套护甲，不会参与单骨架换甲（不影响其它映射）：{string.Join("；", unpaired.Take(3))}"
+				+ (unpaired.Count > 3 ? $" 等 {unpaired.Count} 条" : string.Empty),
+				NotificationLevel.Warning,
+				TimeSpan.FromSeconds(12),
+				"护甲注册");
+	}
+
 	private async Task ApplyAsync()
 	{
 		// 与 CanExecute 保持一致：冷却中或正在忙时不可点；没有改动也允许重投。
@@ -1625,6 +1753,16 @@ public sealed class ArmorRegistryPageViewModel : FullWorkspacePageViewModel
 			// Drain an older in-flight write as well as the latest debounce task.
 			await workspaceSaveGate.WaitAsync();
 			workspaceSaveGate.Release();
+			// Native First 的目标必须在协议写入之后由同一次配置部署生成；
+			// 先 Flush 会让骨架计划读到上一版草稿。普通模型映射仍保留旧的先部署行为。
+			var nativeFirstKeys = NativeFirstArmorMode.Enabled
+				? CustomModelCatalog.Collect(SettingsService.CreateStoragePaths().ModsDirectory).Entries
+					.Where(entry => NativeFirstArmorMode.AppliesTo(entry.Value.ModDirectory))
+					.Select(entry => entry.Key).ToHashSet(StringComparer.OrdinalIgnoreCase)
+				: new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			// 单骨架是一整具身体：目标只选到半边（仅护甲 / 仅头盔）时在这里补齐配套的另一半。
+			// 以前这条路是硬拦截（"只能映射到身体护甲"），选错半边整份映射直接失败——见 ComplementSingleSkeletonTargetsAsync。
+			await ComplementSingleSkeletonTargetsAsync(nativeFirstKeys);
 			var sourceIds = Mappings.Select(mapping => mapping.Source.ItemId).ToHashSet();
 			var targetIds = Mappings.Select(mapping => mapping.Target.ItemId).ToHashSet();
 			if (sourceIds.Overlaps(targetIds))
@@ -1635,7 +1773,9 @@ public sealed class ArmorRegistryPageViewModel : FullWorkspacePageViewModel
 					? new RuntimeArmorRegistryMapping(row.Target.ItemId, null, row.Source.ModelKey)
 					: new RuntimeArmorRegistryMapping(row.Target.ItemId, row.Source.ItemId))
 				.ToArray();
-			if (!IsGameRunning() && Enabled && desired.Any(mapping => mapping.IsModelMapping))
+			var usesNativeFirst = desired.Any(mapping => mapping.IsModelMapping
+				&& nativeFirstKeys.Contains(mapping.ModelKey!));
+			if (!IsGameRunning() && Enabled && desired.Any(mapping => mapping.IsModelMapping) && !usesNativeFirst)
 			{
 				var deployment = await deploymentCoordinator.FlushAsync();
 				if (deployment.Stage != ProfileDeploymentStage.Completed)
@@ -1951,11 +2091,15 @@ public sealed class RuntimeArmorChoiceViewModel : BaseViewModel, IModListSelecta
 	public bool? HasEffectiveUnitOverride { get; }
 	public bool IsUnknown { get; }
 	public bool IsCustomModel { get; }
+	/// <summary>直接改写原生护甲 unit 的原生骨架 Mod（如「转换2」）——名字来自 Mod，不能在映射页改名。</summary>
+	public bool IsNativeSkeleton => HD2ModCore.Infrastructure.NativeSkeletonSourceCatalog.IsNativeModelKey(ModelKey);
 	// 自定义素体没有"解除"（它本来就不在映射里），普通护甲没有"重命名"。
 	// 这条规则以前散在面板 XAML 的转换器里。
-	public ModListRowAction HiddenActions => IsCustomModel
-		? ModListRowAction.ArmorRelease
-		: ModListRowAction.ArmorRenameCustomModel;
+	public ModListRowAction HiddenActions => IsNativeSkeleton
+		? ModListRowAction.ArmorRenameCustomModel
+		: IsCustomModel
+			? ModListRowAction.ArmorRelease
+			: ModListRowAction.ArmorRenameCustomModel;
 	public string? ModelKey { get; }
 	public GameDataEquipmentKitKind KitKind { get; }
 	public uint SetId { get; }
@@ -1997,6 +2141,7 @@ public sealed class RuntimeArmorChoiceViewModel : BaseViewModel, IModListSelecta
 			"护甲视觉来源" when count is { } value => value == 0 ? "护甲视觉来源 · 尚无映射目标" : $"护甲视觉来源 · {value} 个目标",
 			"视觉来源" when count is { } value => value == 0 ? "视觉来源 · 尚无映射目标" : $"视觉来源 · {value} 个目标",
 			"自定义视觉来源" when count is { } value => value == 0 ? "自定义视觉来源 · 尚无映射目标" : $"自定义视觉来源 · {value} 个目标",
+			"原生骨架来源" when count is { } value => value == 0 ? "原生骨架来源 · 尚无映射目标" : $"原生骨架来源 · {value} 个目标",
 			"映射目标" => "映射目标",
 			"组合映射目标" => "组合映射目标",
 			"仅头盔" => "仅头盔",
@@ -2009,8 +2154,15 @@ public sealed class RuntimeArmorChoiceViewModel : BaseViewModel, IModListSelecta
 	public static RuntimeArmorChoiceViewModel Unknown(uint itemId)
 		=> new(itemId, itemId.ToString(CultureInfo.InvariantCulture), $"未知护甲 {itemId}", isUnknown: true);
 
-	public static RuntimeArmorChoiceViewModel CustomModel(uint itemId, string name, string key)
-		=> new(itemId, key, name, isCustomModel: true, modelKey: key);
+	public static RuntimeArmorChoiceViewModel CustomModel(
+		uint itemId,
+		string name,
+		string key,
+		GameDataEquipmentKitKind kitKind = GameDataEquipmentKitKind.Armor,
+		uint setId = 0,
+		uint dlcId = 0)
+		=> new(itemId, key, name, isCustomModel: true, modelKey: key,
+			kitKind: kitKind, setId: setId, dlcId: dlcId);
 
 	public static RuntimeArmorChoiceViewModel Composite(
 		RuntimeArmorChoiceViewModel armor,

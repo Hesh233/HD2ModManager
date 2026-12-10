@@ -15,16 +15,16 @@ namespace HD2SourceMigration.Tests;
 public sealed class Bc7EncoderTests
 {
 	/// <summary>造一份 8×8、未压缩 R8G8B8A8 的 DDS（texconv 认得的输入）。</summary>
-	private static byte[] BuildUncompressedDds(int size)
+	private static byte[] BuildUncompressedDds(int width, int height)
 	{
 		var header = new byte[128];
 		"DDDS"u8.CopyTo(header);   // 占位，下面用 u32 覆盖
 		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0), 0x20534444);
 		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4), 124);
 		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8), 0x000A1007);
-		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(12), (uint)size);   // height
-		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16), (uint)size);   // width
-		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(20), (uint)size);   // pitch
+		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(12), (uint)height);   // height
+		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16), (uint)width);   // width
+		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(20), (uint)width * 4);   // pitch
 		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(28), 1);            // mipCount
 		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(76), 32);
 		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(80), 0x41);         // DDPF_RGB|ALPHAPIXELS
@@ -35,7 +35,7 @@ public sealed class Bc7EncoderTests
 		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(104), 0xFF000000);
 		BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(108), 0x1000);
 
-		var pixels = new byte[size * size * 4];
+		var pixels = new byte[width * height * 4];
 		for (var i = 0; i < pixels.Length; i += 4)
 		{
 			pixels[i] = 0x20;
@@ -55,7 +55,7 @@ public sealed class Bc7EncoderTests
 			return;
 
 		var encoder = new Bc7Encoder(texConv);
-		var output = encoder.EncodeToBc7(BuildUncompressedDds(8), srgb: true);
+		var output = encoder.EncodeToBc7(BuildUncompressedDds(8, 8), srgb: true);
 
 		Assert.Equal("DX10", System.Text.Encoding.ASCII.GetString(output, 84, 4));
 		Assert.Equal(Hd2TextureAsset.Bc7UnormSrgb, BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan(128)));
@@ -80,21 +80,32 @@ public sealed class Bc7EncoderTests
 		if (texConv is null)
 			return;
 
-		var output = new Bc7Encoder(texConv).EncodeToBc7(BuildUncompressedDds(4), srgb: false);
+		var output = new Bc7Encoder(texConv).EncodeToBc7(BuildUncompressedDds(4, 4), srgb: false);
 		Assert.Equal(Hd2TextureAsset.Bc7Unorm, BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan(128)));
 		// 4×4 = 一个块 = 16B（1×1 也是 16B，块格式不会更小）。
 		Assert.Equal(16, output.Length - Hd2TextureAsset.DdsHeaderSize);
 	}
 
-	[Fact]
-	public void OneByOneStillOccupiesAFullBlock()
+	[Theory]
+	[InlineData(1, 1, true, 4, 4)]
+	[InlineData(2, 8, false, 4, 8)]
+	[InlineData(5, 7, true, 8, 8)]
+	public void Bc7TopLevelUsesCompleteBlocks(int width, int height, bool srgb, int expectedWidth, int expectedHeight)
 	{
 		var texConv = Bc7Encoder.Locate(Environment.GetEnvironmentVariable("HD2_TEXCONV"));
 		if (texConv is null)
 			return;
 
-		var output = new Bc7Encoder(texConv).EncodeToBc7(BuildUncompressedDds(1), srgb: false);
-		Assert.Equal(16, output.Length - Hd2TextureAsset.DdsHeaderSize);
+		var encoder = new Bc7Encoder(texConv);
+		var output = encoder.EncodeToBc7(BuildUncompressedDds(width, height), srgb);
+		Assert.Equal((uint)expectedWidth, BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan(16)));
+		Assert.Equal((uint)expectedHeight, BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan(12)));
+		Assert.Equal(expectedWidth * expectedHeight, output.Length - Hd2TextureAsset.DdsHeaderSize);
+		// Uniform source pixels must remain uniform, including albedo alpha.
+		var rgba = encoder.DecodeToRgba(output);
+		Assert.Equal(expectedWidth * expectedHeight * 4, rgba.Length);
+		for (var i = 4; i < rgba.Length; i += 4)
+			Assert.True(rgba.AsSpan(0, 4).SequenceEqual(rgba.AsSpan(i, 4)));
 	}
 
 	/// <summary>

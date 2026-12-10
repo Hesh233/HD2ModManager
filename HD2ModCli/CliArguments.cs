@@ -163,8 +163,7 @@ public sealed record CliGlobalOptions(
 	// 所以改它不会让材质包失配 —— 但**会改变产物字节**，重构建必须带上同一个值
 	// 才是同一份产物（管理器把它当全局几何参数，每次重构建按当前设置传入）。
 	double? HeadScale = null,
-    // Independently preserved native/single workflow and current conversion configuration.
-    bool SourceSkeleton = false,
+    // 单骨架转换开关与转换配置（双骨架 --source-skeleton 已弃用并删除）。
     bool SingleHd2Skeleton = false,
     double ModelScale = 1,
     bool MergeWristWeights = false,
@@ -213,7 +212,6 @@ public static class CliArgumentParser
 		string? cutoutTemplate = null;
 		string? unitIds = null;
 		string? reuseModel = null;
-		bool sourceSkeleton = false;
 		bool singleHd2Skeleton = false;
         string? conversionConfig = null;
 		double modelScale = 1;
@@ -389,9 +387,6 @@ public static class CliArgumentParser
                     break;
                 case "--single-hd2-skeleton":
 					singleHd2Skeleton = true;
-					break;
-				case "--source-skeleton":
-					sourceSkeleton = true;
 					break;
 				case "--model-scale":
 					var rawModelScale = ReadValue(args, ref index, argument);
@@ -657,9 +652,7 @@ public static class CliArgumentParser
 		}
 
 		if (command.Count == 0) command.Add("help");
-        if (sourceSkeleton && singleHd2Skeleton)
-            throw new CliUserException("ModelModeConflict", "--source-skeleton 与 --single-hd2-skeleton 不能同时使用。");
-		return new CliInvocation(command, new CliGlobalOptions(managerRoot, library, gameData, registryRoot, output, plan, host, addToProfile, keys, addKeys, removeKeys, archiveId, kind, header, picks, position, limit, cursor, setActive, withUnsharedOptions, withEffective, onlyCompetition, overwrite, confirm, json, avatarToc, boneHash, components, name, materialSource, albedoFactor, matcap, donor, file, sections, dryRun, idNamespace, disabled, cutout, idNamespaceToken, matcapGain, metalRoughness, metalCutout, cutoutTemplate, unitIds, reuseModel, headMerge, headMergeConsent, vpkList, materialSourceList, componentSourceList, treatAs, treatAsList, alphaExperiment, ditherScale, ditherDensity, ditherPattern, normalFlipY, noDraw, cutoutGeometry, headScale, SourceSkeleton: sourceSkeleton, SingleHd2Skeleton: singleHd2Skeleton, ModelScale: modelScale, ConversionConfig: conversionConfig));
+		return new CliInvocation(command, new CliGlobalOptions(managerRoot, library, gameData, registryRoot, output, plan, host, addToProfile, keys, addKeys, removeKeys, archiveId, kind, header, picks, position, limit, cursor, setActive, withUnsharedOptions, withEffective, onlyCompetition, overwrite, confirm, json, avatarToc, boneHash, components, name, materialSource, albedoFactor, matcap, donor, file, sections, dryRun, idNamespace, disabled, cutout, idNamespaceToken, matcapGain, metalRoughness, metalCutout, cutoutTemplate, unitIds, reuseModel, headMerge, headMergeConsent, vpkList, materialSourceList, componentSourceList, treatAs, treatAsList, alphaExperiment, ditherScale, ditherDensity, ditherPattern, normalFlipY, noDraw, cutoutGeometry, headScale, SingleHd2Skeleton: singleHd2Skeleton, ModelScale: modelScale, ConversionConfig: conversionConfig));
 	}
 
 	private static string ReadValue(string[] args, ref int index, string option)

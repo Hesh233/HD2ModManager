@@ -230,12 +230,9 @@ public sealed class CanonicalUnitRebuilder
 			return (tocData, target);
 		var replacement = SerializeTransformInfo(target.TransformInfo).ToList();
 		PadToAlignment(replacement, 16);
-		var alignedOldEnd = checked((oldEnd + 15) & ~15);
-		if (alignedOldEnd > tocData.Length)
-		{
-			diagnostics.Add(new("TransformInfoRewriteUnavailable", "Canonical target TransformInfo alignment range is outside TocData."));
-			return (tocData, target);
-		}
+		// Exporters trim the trailing alignment when TransformInfo is the last section, so the
+		// record can end exactly at EOF with `length % 16 != 0`; only the existing bytes are old data.
+		var alignedOldEnd = Math.Min(checked((oldEnd + 15) & ~15), tocData.Length);
 		var delta = replacement.Count - (alignedOldEnd - oldStart);
 		var output = new byte[checked(tocData.Length + delta)];
 		tocData.AsSpan(0, oldStart).CopyTo(output);

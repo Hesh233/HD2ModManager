@@ -465,10 +465,18 @@ public sealed class SafeModDeletionPlanningService : ISafeModDeletionPlanningSer
 				.ToArray();
 			if (survivingNodesAtPath.Length > 0)
 			{
+				// 一个物理目录被多条库记录共用时，删除其中一条记录不能连带删掉目录：
+				// 存活的那条记录还要靠这个目录里的文件工作，误删会留下指向空目录的库节点。
+				// 这里降级为警告并交给执行层按路径跳过物理删除——只移除选中的库记录，
+				// 目录和文件保留给其余节点，删除最后一条记录时才会真正清理目录。
+				// A directory shared by several library records must survive a partial deletion.
+				// The executor skips physical removal for these paths so no surviving node is
+				// left pointing at a deleted directory; the last node removes the directory.
 				blockers.Add(
 					"PhysicalPathSharedWithSurvivingNode",
-					SafeModDeletionBlockerSeverity.Blocking,
-					$"Removing physical path '{group.Key}' would also remove library nodes that are not in this deletion plan.",
+					SafeModDeletionBlockerSeverity.Warning,
+					$"Physical path '{group.Key}' is shared with {survivingNodesAtPath.Length} library node(s) outside this deletion plan. "
+						+ "The stored files will be kept; only the selected library record(s) will be removed.",
 					nodeIds.Concat(survivingNodesAtPath).ToArray(),
 					[group.Key]);
 			}

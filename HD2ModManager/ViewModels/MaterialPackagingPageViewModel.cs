@@ -14,6 +14,7 @@ public sealed class MaterialPackagingPageViewModel : PageViewModel
     private readonly IMaterialPackagingApplicationService packaging;
     private readonly ModLibraryService library;
     private readonly NotificationService? notifications;
+    private readonly ProfileService? profiles;
     private readonly bool requireAllExternalMaterials;
     private readonly ModMaterialPackagingState? initialPackagingState;
     private readonly MaterialDeliveryFacts? initialDeliveryFacts;
@@ -61,13 +62,15 @@ public sealed class MaterialPackagingPageViewModel : PageViewModel
         bool splitEmbeddedMaterials,
         bool requireAllExternalMaterials = false,
         ModMaterialPackagingState? initialPackagingState = null,
-        MaterialDeliveryFacts? initialDeliveryFacts = null)
+        MaterialDeliveryFacts? initialDeliveryFacts = null,
+        ProfileService? profiles = null)
     {
         this.source = source;
         this.modsRootDirectory = modsRootDirectory;
         this.packaging = packaging;
         this.library = library;
         this.notifications = notifications;
+        this.profiles = profiles;
         this.requireAllExternalMaterials = requireAllExternalMaterials;
         this.initialPackagingState = initialPackagingState;
         this.initialDeliveryFacts = initialDeliveryFacts;
@@ -188,7 +191,7 @@ public sealed class MaterialPackagingPageViewModel : PageViewModel
             }
             if (importResultToLibrary)
             {
-                var importer = new ImportService(library, informationCenter: library.InformationCenter);
+                var importer = new ImportService(library, informationCenter: library.InformationCenter, profiles: profiles);
                 foreach (var directory in result.OutputDirectories) await importer.ImportPathAsync(directory, default);
             }
             State = $"完成：{result.AssetCount} 个资源，{result.GraphEdgeCount} 条引用。{(importResultToLibrary ? "已导入 Mod 库。" : $"输出：{root}")}";

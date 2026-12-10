@@ -1,3 +1,4 @@
+using HD2ModAdaptation.Analysis;
 using HD2ModCore.Domain;
 
 namespace HD2ModCore.Infrastructure.Sectional;
@@ -28,12 +29,14 @@ internal enum SectionalHeadMergePlan
 /// <summary>来源侧的一个 unit：<c>sectional/sections.json</c> 里的 (fileId, 格子)。</summary>
 /// <param name="FileId">16 位小写 hex，不带 <c>0x</c>（与 sections.json / wardrobe.json 一致）。</param>
 /// <param name="Cell">注册表口径的「部位槽 × 层」。</param>
-internal sealed record SectionalSourceUnit(string FileId, ArmorCell Cell);
+/// <param name="Body">来源声明的真实身形；未知/其他身形不参与换甲。</param>
+internal sealed record SectionalSourceUnit(string FileId, ArmorCell Cell, UnitMeshBodyVariant Body);
 
 /// <summary>目标侧的一个 unit：装备权威表里的一件。</summary>
 /// <param name="Key">Unit 资源键（typeId + fileId）。</param>
 /// <param name="Cell">注册表口径的「部位槽 × 层」。</param>
-internal sealed record SectionalTargetUnit(AssetKey Key, ArmorCell Cell)
+/// <param name="Body">装备权威表里的真实身形，不沿用来源Payload。</param>
+internal sealed record SectionalTargetUnit(AssetKey Key, ArmorCell Cell, UnitMeshBodyVariant Body)
 {
 	/// <summary>写盘用的 16 位小写 hex 键（用于 sections.json 的 <c>SourceUnit</c> 对照与禁用集合翻译）。</summary>
 	public string FileId => Key.FileId.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
@@ -71,7 +74,7 @@ internal sealed record SectionalCompilePlan(
 /// </para>
 /// <list type="number">
 /// <item>披风（slot 1）**完全不碰**：既不替换、也不隐藏——它是独立 item，游戏实现方式与别处不同。</item>
-/// <item>每个来源 unit 落到目标**同部位的最外层**；该层里每个身形各写一份（Stocky / Slim 各一个 unit）。</item>
+/// <item>每个来源 unit 落到目标**同部位的最外层**；先选同身材来源，缺失时才允许真 Any 来源。</item>
 /// <item>目标同部位其余层、以及我们没有来源的槽位（肩），全部隐藏。</item>
 /// <item>头身合并：头不进头盔套件，改投目标躯干里一个"没被身体占用的层"；头盔套件全部隐藏。</item>
 /// </list>
@@ -94,6 +97,9 @@ internal static class SectionalCompilePlanner
 		ArgumentNullException.ThrowIfNull(source);
 		ArgumentNullException.ThrowIfNull(targets);
 
+		// sections.json 每个 FileId 只能保存一个身份：同键同身份可去重，同键异身份必须 fail closed。
+		targets = DeduplicateTargets(targets);
+
 		var info = new List<string>();
 		var warnings = new List<string>();
 		var replacements = new List<SectionalReplacement>();
@@ -102,25 +108,35 @@ internal static class SectionalCompilePlanner
 		var capeSlot = (int)(ArmorStructure.SlotOf(ArmorPart.Cape) ?? 1u);
 		var torsoSlot = (int)(ArmorStructure.SlotOf(ArmorPart.Torso) ?? 2u);
 
-		// ① 来源：丢掉没有权威格子的，同一部位只留最里那个（= 本体；配件层不参与替换）。
+		// ① 来源按「部位 × 真实身形」分别取最里层。Stocky/Slim 是两件，不是重复项；头盔也不例外。
 		foreach (var unit in source.Where(unit => !unit.Cell.IsKnown))
 			warnings.Add($"来源 unit 0x{unit.FileId} 没有权威格子（部位/层未定位）：不会写出去。");
+		foreach (var unit in source.Where(unit => unit.Cell.IsKnown && !IsKnownBody(unit.Body)))
+			warnings.Add($"来源 unit 0x{unit.FileId} 的身材未知：不会跨身材猜测或写出去。");
 
 		var bySlot = source
-			.Where(unit => unit.Cell.IsKnown)
+			.Where(unit => unit.Cell.IsKnown && IsKnownBody(unit.Body))
 			.GroupBy(unit => unit.Cell.Slot)
 			.OrderBy(group => group.Key)
 			.ToDictionary(
 				group => group.Key,
 				group => group
-					.OrderBy(unit => unit.Cell.Layer)
-					.ThenBy(unit => unit.FileId, StringComparer.Ordinal)
+					.GroupBy(unit => unit.Body)
+					.OrderBy(bodyGroup => bodyGroup.Key, BodyComparer)
+					.Select(bodyGroup => bodyGroup
+						.OrderBy(unit => unit.Cell.Layer)
+						.ThenBy(unit => unit.FileId, StringComparer.Ordinal)
+						.First())
 					.ToArray());
 
-		foreach (var (slot, units) in bySlot.Where(pair => pair.Value.Length > 1))
-			warnings.Add(
-				$"部位「{ArmorStructure.Display(ArmorStructure.FromSlot((uint)slot))}」有 {units.Length} 个来源 unit："
-				+ $"只写出最里那一个（0x{units[0].FileId}），其余不会写出去。");
+		foreach (var slot in bySlot.Keys)
+		{
+			var slotUnits = source.Where(unit => unit.Cell.Slot == slot && IsKnownBody(unit.Body)).ToArray();
+			foreach (var bodyGroup in slotUnits.GroupBy(unit => unit.Body).Where(group => group.Count() > 1))
+				warnings.Add(
+					$"部位「{ArmorStructure.Display(ArmorStructure.FromSlot((uint)slot))}」的 {bodyGroup.Key} 有 {bodyGroup.Count()} 个来源 unit："
+					+ $"只写出最里那一个（0x{bodyGroup.OrderBy(unit => unit.Cell.Layer).ThenBy(unit => unit.FileId, StringComparer.Ordinal).First().FileId}），其余不会写出去。");
+		}
 
 		// ② 目标按部位分组。格子未知的目标不进分组 → 它们会自动落到隐藏集（保守优先）。
 		var targetBySlot = targets
@@ -133,15 +149,15 @@ internal static class SectionalCompilePlanner
 					.ThenBy(target => target.Key.FileId)
 					.ToArray());
 
-		var head = bySlot.TryGetValue(helmetSlot, out var headUnits) ? headUnits[0] : null;
-		var torso = bySlot.TryGetValue(torsoSlot, out var torsoUnits) ? torsoUnits[0] : null;
+		var hasHead = bySlot.TryGetValue(helmetSlot, out var headUnits) && headUnits.Length != 0;
+		var hasTorso = bySlot.TryGetValue(torsoSlot, out var torsoUnits) && torsoUnits.Length != 0;
 
 		// ③ 头身合并先定层：身体占最外层、头占次外层。
 		//    为什么身体在外层：护甲件的 mesh0 是 lod=-1 的深度剔除代理，挂在更内层的几何会被它挡掉。
 		var merge = SectionalHeadMergePlan.Off;
 		var bodyLayer = -1;
 		var headLayer = -1;
-		if (headMerge && head is not null && torso is not null)
+		if (headMerge && hasHead && hasTorso)
 		{
 			var torsoLayers = targetBySlot.TryGetValue(torsoSlot, out var torsoTargets)
 				? torsoTargets.Select(target => target.Cell.Layer).Distinct().OrderByDescending(layer => layer).ToArray()
@@ -167,12 +183,12 @@ internal static class SectionalCompilePlanner
 			if (slot == capeSlot) continue;
 			if (slot == helmetSlot) continue;
 
-			var unit = units[0];
 			if (!targetBySlot.TryGetValue(slot, out var slotTargets) || slotTargets.Length == 0)
 			{
-				warnings.Add(
-					$"目标没有「{ArmorStructure.Display(ArmorStructure.FromSlot((uint)slot))}」这个部位："
-					+ $"来源 unit 0x{unit.FileId} 不会写出去，那一块会消失。");
+				foreach (var unit in units)
+					warnings.Add(
+						$"目标没有「{ArmorStructure.Display(ArmorStructure.FromSlot((uint)slot))}」这个部位："
+						+ $"来源 unit 0x{unit.FileId} 不会写出去，那一块会消失。");
 				continue;
 			}
 
@@ -180,22 +196,17 @@ internal static class SectionalCompilePlanner
 				? bodyLayer
 				: slotTargets.Max(target => target.Cell.Layer);
 
-			foreach (var target in slotTargets.Where(target => target.Cell.Layer == carrier))
-				replacements.Add(new SectionalReplacement(unit, target));
+			AddReplacements(units, slotTargets.Where(target => target.Cell.Layer == carrier), replacements, warnings);
 		}
 
 		// ⑤ 头：合并时落到躯干空层，否则落到头盔套件的 slot 0。
-		if (head is not null)
+		if (hasHead)
 		{
 			if (merge == SectionalHeadMergePlan.IntoArmorTorso && headLayer >= 0
 				&& targetBySlot.TryGetValue(torsoSlot, out var torsoTargets))
 			{
-				var placed = 0;
-				foreach (var target in torsoTargets.Where(target => target.Cell.Layer == headLayer))
-				{
-					replacements.Add(new SectionalReplacement(head, target));
-					placed++;
-				}
+				var placed = AddReplacements(
+					headUnits!, torsoTargets.Where(target => target.Cell.Layer == headLayer), replacements, warnings);
 
 				info.Add(
 					$"头身合并：头落到「{ArmorStructure.Display(ArmorPart.Torso)}」第 {headLayer} 层（{placed} 个 unit），"
@@ -205,8 +216,7 @@ internal static class SectionalCompilePlanner
 			{
 				// 头盔套件通常只有一个 unit（slot0/pc0/Any）；少数带第二个件，那一个走隐藏。
 				var lowest = helmetTargets.Min(target => target.Cell.Layer);
-				foreach (var target in helmetTargets.Where(target => target.Cell.Layer == lowest))
-					replacements.Add(new SectionalReplacement(head, target));
+				AddReplacements(headUnits!, helmetTargets.Where(target => target.Cell.Layer == lowest), replacements, warnings);
 			}
 			else
 			{
@@ -224,5 +234,72 @@ internal static class SectionalCompilePlanner
 			.ToArray();
 
 		return new SectionalCompilePlan(replacements, hidden, merge, info, warnings);
+	}
+
+	private static SectionalTargetUnit[] DeduplicateTargets(IReadOnlyList<SectionalTargetUnit> targets)
+	{
+		var byKey = new Dictionary<AssetKey, SectionalTargetUnit>();
+		var unique = new List<SectionalTargetUnit>(targets.Count);
+		foreach (var target in targets)
+		{
+			if (byKey.TryGetValue(target.Key, out var existing))
+			{
+				if (existing.Cell == target.Cell && existing.Body == target.Body)
+					continue;
+
+				throw new InvalidDataException(
+					$"目标 unit 0x{target.Key.TypeId:x16}:0x{target.FileId} 的身份冲突："
+					+ $"已有（slot {existing.Cell.Slot}, layer {existing.Cell.Layer}, {existing.Body}），"
+					+ $"又出现（slot {target.Cell.Slot}, layer {target.Cell.Layer}, {target.Body}）；"
+					+ "同一目标键不能双写或猜测身份。");
+			}
+
+			byKey.Add(target.Key, target);
+			unique.Add(target);
+		}
+		return unique.ToArray();
+	}
+
+	private static readonly IComparer<UnitMeshBodyVariant> BodyComparer
+		= Comparer<UnitMeshBodyVariant>.Create((left, right) => ArmorStructure.OrderBody(left).CompareTo(ArmorStructure.OrderBody(right)));
+
+	private static bool IsKnownBody(UnitMeshBodyVariant body)
+		=> body is UnitMeshBodyVariant.Stocky or UnitMeshBodyVariant.Slim or UnitMeshBodyVariant.Any;
+
+	/// <summary>
+	/// 目标优先取完全同身材的来源；只有真 Any 来源才能补具体身材。
+	/// 具体身材来源绝不能写进另一具体身材或 Any 目标，未知身材一律不写。
+	/// </summary>
+	private static int AddReplacements(
+		IReadOnlyList<SectionalSourceUnit> sourceUnits,
+		IEnumerable<SectionalTargetUnit> targetUnits,
+		ICollection<SectionalReplacement> replacements,
+		ICollection<string> warnings)
+	{
+		var placed = 0;
+		foreach (var target in targetUnits)
+		{
+			if (!IsKnownBody(target.Body))
+			{
+				warnings.Add($"目标 unit 0x{target.FileId} 的身材未知：保持隐藏，不跨身材猜测。");
+				continue;
+			}
+
+			var exact = sourceUnits.FirstOrDefault(unit => unit.Body == target.Body);
+			var generic = target.Body != UnitMeshBodyVariant.Any
+				? sourceUnits.FirstOrDefault(unit => unit.Body == UnitMeshBodyVariant.Any)
+				: null;
+			var selected = exact ?? generic;
+			if (selected is null)
+			{
+				warnings.Add(
+					$"目标 unit 0x{target.FileId}（{ArmorStructure.DisplayBody(target.Body)}）没有同身材或真 Any 来源：保持隐藏。");
+				continue;
+			}
+
+			replacements.Add(new SectionalReplacement(selected, target));
+			placed++;
+		}
+		return placed;
 	}
 }

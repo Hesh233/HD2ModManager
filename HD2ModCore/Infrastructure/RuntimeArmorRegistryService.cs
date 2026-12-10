@@ -211,6 +211,11 @@ public sealed class RuntimeArmorRegistryService
 			cancellationToken).ConfigureAwait(false);
 	}
 
+	private const ulong UnitAssetTypeId = 0xe0a48d0be9a7453f;
+
+	private static bool IsUnitPiece(GameDataAuthorityPiece piece)
+		=> piece.UnitAssetKey.TypeId == UnitAssetTypeId && piece.UnitAssetKey.FileId != 0;
+
 	public static string ResolveRegistryRoot(string? overridePath = null)
 	{
 		var path = string.IsNullOrWhiteSpace(overridePath)
@@ -507,10 +512,46 @@ public sealed class RuntimeArmorRegistryService
 			NormalizePieceOverrides(pieceOverrides),
 			NormalizeTargetModes(targetModes),
 			current.CompositionMode);
-		var compiled = desired;
-		if (gameDataDirectory is not null && desired.ModelDefinitions.Any(model => model.SourceItemId is null))
-			compiled = RuntimeArmorResourceFilter.Compile(desired,
+		// 同一份草稿在这里分流。单骨架目标后续不写普通 link=，否则运行时认证之前原生 Unit
+		// 就已经被覆盖，Native First 会一直停在 native_helmet_waiting。
+		var classification = NativeFirstArmorMappingClassifier.Classify(
+			desired, CustomModelCatalog.Collect(paths.ModsDirectory));
+		if (classification.Errors.Count > 0)
+			throw new InvalidDataException("护甲映射路线冲突：" + string.Join("；", classification.Errors));
+
+		// 模型包会在随后一次配置部署中落地，不能在旧游戏目录上把首次应用的素体裁剪掉。
+		// 最终生效资源由 NativeFirstArmorDeployment 对着部署计划逐项核对。
+		//
+		// **只摘掉真正要交接给 Native First 的行**，不能按 IsModelMapping 一刀切：
+		// 原生骨架来源（native-skel-…）与普通素体本质上都是普通 unit 替换，一刀切的后果是
+		// 「只要配置里有一套单骨架，其它所有模型映射都进不了 wardrobe.links」——
+		// 2026-12-02「转换2」映射在游戏里毫无反应，就是这条把它的行全摘掉了。
+		var nativeFirstKeys = classification.NativeFirstMappings
+			.Select(mapping => (mapping.TargetItemId, mapping.SourceItemId, mapping.ModelKey))
+			.ToHashSet();
+		var filterableMappings = classification.HasNativeFirst
+			? desired.Mappings.Where(mapping => !nativeFirstKeys.Contains(
+				(mapping.TargetItemId, mapping.SourceItemId, mapping.ModelKey))).ToArray()
+			: desired.Mappings.ToArray();
+		var filterSource = new RuntimeArmorRegistryDocument(
+			desired.Revision, desired.Enabled, filterableMappings, desired.ModelDefinitions,
+			desired.PieceOverrideDefinitions, desired.TargetModeDefinitions, desired.CompositionMode);
+		var filtered = filterSource;
+		if (gameDataDirectory is not null && filterSource.ModelDefinitions.Any(model => model.SourceItemId is null))
+			filtered = RuntimeArmorResourceFilter.Compile(filterSource,
 				await RuntimeArmorResourceFilter.ReadDeployedUnitsAsync(gameDataDirectory, cancellationToken).ConfigureAwait(false));
+		var nativeModels = classification.HasNativeFirst
+			? desired.ModelDefinitions.Where(model => classification.NativeFirstMappings.Any(
+				mapping => string.Equals(mapping.ModelKey, model.Key, StringComparison.Ordinal))).ToArray()
+			: Array.Empty<RuntimeArmorRegistryModel>();
+		var mergedModels = filtered.ModelDefinitions
+			.Concat(nativeModels.Where(model => !filtered.ModelDefinitions.Any(existing =>
+				string.Equals(existing.Key, model.Key, StringComparison.Ordinal))))
+			.ToArray();
+		// 协议仍记录完整意图；只有传给普通链接编译器的行被分流过。
+		var compiled = new RuntimeArmorRegistryDocument(
+			desired.Revision, desired.Enabled, desired.Mappings, mergedModels,
+			desired.PieceOverrideDefinitions, desired.TargetModeDefinitions, desired.CompositionMode);
 		var text = SerializeProtocol(compiled);
 		if (Encoding.UTF8.GetByteCount(text) > MaximumProtocolBytes)
 			throw new InvalidDataException("编译后的护甲注册协议超过 64 KiB 上限。");
@@ -535,23 +576,46 @@ public sealed class RuntimeArmorRegistryService
 		ArmorRegistryDataMappingResult? dataMapping = null;
 		// 运行时真正执行的是 unit 对列表（wardrobe.links）；协议本身只是管理器的意图记录。
 		// 没有游戏数据目录或编译失败时**不写文件**——留上一版映射，比写一份空映射安全。
+		var linksPublished = false;
+		// 只有"这一版确实没有普通行"才允许把投影清空；编译失败/索引读不到时**不许**清，
+		// 否则一次失败就把上一版映射抹掉（旧实现正是这样把「转换2」的链接清成空的）。
+		var emptyProjectionWanted = false;
 		if (gameDataDirectory is not null && Directory.Exists(gameDataDirectory))
 		{
+			// 数据源是索引数据库，**不是**游戏注册表文件：真映射会改写后者，
+			// 读它会把"目标护甲有哪些 unit"算成被我们改过之后的样子。
+			var authority = await ArmorAuthorityIndexReader.TryReadAsync(paths, cancellationToken).ConfigureAwait(false);
+			// 单骨架交接要认证这些原生 Unit：普通链接**不能把它们指向隐藏 Unit**（隐藏会把
+			// mesh 数变成 0，运行时认证直接 assert 失败，2026-12-01 实测停在
+			// native_helmet_waiting）；但"真实 unit → 真实 unit"的覆盖照发——那是用户要的外观。
+			//
+			// **2026-12-02 起不再按"目标件与保护集有交集"整份拒绝发布**：一层护甲普遍与其
+			// 换色/同模条目共用原生 Unit（实测 FS-38、B-08、CE-74 共用 17 件，另有 104 套共用
+			// 一件通用件），这种交集是常态。旧实现一旦命中就 throw，而下面 catch 把异常吞掉，
+			// 结果是「转换2」这类普通映射静默失效、wardrobe.links 被清成空投影，游戏里毫无反应。
+			// 冲突改由编译器按"缺槽位不指向隐藏"处理；真实覆盖本来就是用户显式要求的。
+			var protectedUnits = classification.HasNativeFirst && authority is not null
+				? authority.Kits
+					.Where(kit => classification.NativeFirstMappings.Any(mapping => mapping.TargetItemId == kit.ItemId))
+					.SelectMany(kit => kit.Pieces).Where(IsUnitPiece)
+					.Select(piece => piece.UnitAssetKey.FileId).ToHashSet()
+				: null;
 			try
 			{
-				// 数据源是索引数据库，**不是**游戏注册表文件：真映射会改写后者，
-				// 读它会把"目标护甲有哪些 unit"算成被我们改过之后的样子。
-				var authority = await ArmorAuthorityIndexReader.TryReadAsync(paths, cancellationToken).ConfigureAwait(false);
 				if (authority is not null)
 				{
+					// 只有普通行会写 wardrobe.links；单骨架行在同 revision 的协议里等待交接。
+					var ordinaryMappings = filtered.Mappings;
 					var links = WardrobeLinkCompiler.Compile(
-						authority, compiled.Mappings, compiled.Revision, compiled.Enabled, compiled.ModelDefinitions);
+						authority, ordinaryMappings, compiled.Revision, compiled.Enabled,
+						compiled.ModelDefinitions, protectedUnits);
 					// 链接数为 0 有两种成因：① 映射被关掉 / 清空（意图就是"没有映射"）；
 					// ② 映射存在但目标/来源解析不出来（编译失败）。①必须覆盖掉上一版，
 					// 否则运行时继续执行旧映射（2026-11-13 实测：协议已关闭，旧 wardrobe.links
 					// 仍把 4 件护甲改指到不存在的 unit，游戏里缺身体）；②才保留上一版。
 					// 只覆盖已存在的文件，没有就不凭空创建。
-					var intentionallyEmpty = compiled.Mappings.Count == 0 || !compiled.Enabled;
+					var intentionallyEmpty = ordinaryMappings.Count == 0 || !compiled.Enabled;
+					emptyProjectionWanted = intentionallyEmpty;
 					if (links.LinkCount > 0
 						|| (intentionallyEmpty && File.Exists(Path.Combine(registryRoot, WardrobeLinkCompiler.FileName))))
 					{
@@ -559,6 +623,7 @@ public sealed class RuntimeArmorRegistryService
 							Path.Combine(registryRoot, WardrobeLinkCompiler.FileName),
 							links.Text,
 							cancellationToken).ConfigureAwait(false);
+						linksPublished = true;
 					}
 				}
 				// authority 为 null 表示索引数据库里没有装备关系表：这时**不写** wardrobe.links
@@ -578,10 +643,22 @@ public sealed class RuntimeArmorRegistryService
 				or InvalidOperationException
 				or UnauthorizedAccessException)
 			{
-				// 链接编译失败不应让已经写好的协议作废；运行时保留上一版映射。
+				// 链接编译失败不应让已经写好的协议作废：上一版 wardrobe.links 原样保留。
 				ChefArmorMappingTransport.RethrowIfMirrorFailure(exception);
+				// 但**不许静默**。编译失败通常是数据本身对不上（来源缺失、索引缺件），
+				// 沉默的后果是"页面提示应用成功、游戏里什么都没变"——2026-12-02 的
+				// 「转换2」就是这样排查了很久。IO 类失败仍按瞬时故障处理，留给下一次应用。
+				if (exception is InvalidDataException or InvalidOperationException)
+					throw new InvalidDataException("护甲普通链接未能发布：" + exception.Message, exception);
 			}
 		}
+		// 单骨架接管要求"普通链接是这一版的投影，而不是上一版的残留"——这条仍然成立。
+		// 但**投影里有普通行是允许的**：交接只保护它自己的目标 Unit（编译器按"缺槽位不指向
+		// 隐藏"处理），别的护甲（原生骨架来源、普通素体）照常走 link=。以前这里无条件写空投影，
+		// 等于一有单骨架就抹掉整份普通映射：2026-12-02 转换2 的 4 条映射因此从未进过 wardrobe.links。
+		// 现在只在"这一版确实没有普通行"时清空，编译失败/索引缺失一律保留上一版。
+		if (classification.HasNativeFirst && !linksPublished && emptyProjectionWanted)
+			ChefArmorMappingTransport.PublishEmptyNormalProjection(registryRoot, compiled);
 		ChefArmorMappingTransport.PublishStopIfNeeded(registryRoot, compiled);
 		await WriteWorkspaceAsync(desired, cancellationToken).ConfigureAwait(false);		await WriteAtomicTextAsync(Path.Combine(WorkspaceRoot, AppliedSourceFileName),
 			SerializeWorkspace(desired), cancellationToken).ConfigureAwait(false);

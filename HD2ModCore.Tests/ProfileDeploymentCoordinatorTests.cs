@@ -60,6 +60,65 @@ public sealed class ProfileDeploymentCoordinatorTests
 	}
 
 	[Fact]
+	public async Task BulkUpdate_DefersDeploymentUntilScopeDisposed()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "hd2-deployment-coordinator-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(root);
+		try
+		{
+			var profile = new Profile(ProfileId.New(), "Active", DateTimeOffset.UtcNow, null, Array.Empty<ProfileEntry>(), Revision: 1);
+			var library = new FakeLibraryManager(new LibrarySnapshot(1, DateTimeOffset.UtcNow, new Dictionary<ModNodeId, ModNode>(), [profile], profile.Id));
+			var apply = new RecordingApplyService();
+			var executor = new RecordingExecutor();
+			await using var coordinator = new ProfileDeploymentCoordinator(library, apply, executor, new StoragePaths(root), () => root, bufferDuration: TimeSpan.Zero);
+
+			using var bulk = coordinator.BeginBulkUpdate();
+			coordinator.NotifyActiveProfileChanged();
+			Assert.Equal(0, apply.CallCount);
+			bulk.Dispose();
+			await apply.WaitForCallAsync();
+
+			Assert.Equal(1, apply.CallCount);
+			Assert.Equal(1, apply.LastProfile!.Revision);
+		}
+		finally
+		{
+			try { Directory.Delete(root, recursive: true); } catch { }
+		}
+	}
+
+	[Fact]
+	public async Task FlushAsync_DuringBulkUpdate_WaitsForFinalSnapshot()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "hd2-deployment-coordinator-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(root);
+		try
+		{
+			var profile = new Profile(ProfileId.New(), "Active", DateTimeOffset.UtcNow, null, Array.Empty<ProfileEntry>(), Revision: 2);
+			var library = new FakeLibraryManager(new LibrarySnapshot(1, DateTimeOffset.UtcNow, new Dictionary<ModNodeId, ModNode>(), [profile], profile.Id));
+			var apply = new RecordingApplyService();
+			var executor = new RecordingExecutor();
+			await using var coordinator = new ProfileDeploymentCoordinator(library, apply, executor, new StoragePaths(root), () => root, bufferDuration: TimeSpan.Zero);
+
+			using var bulk = coordinator.BeginBulkUpdate();
+			coordinator.NotifyActiveProfileChanged();
+			var flush = coordinator.FlushAsync();
+			Assert.False(flush.IsCompleted);
+			Assert.Equal(0, apply.CallCount);
+			bulk.Dispose();
+			var status = await flush;
+
+			Assert.Equal(ProfileDeploymentStage.Completed, status.Stage);
+			Assert.Equal(1, apply.CallCount);
+			Assert.Equal(2, apply.LastProfile!.Revision);
+		}
+		finally
+		{
+			try { Directory.Delete(root, recursive: true); } catch { }
+		}
+	}
+
+	[Fact]
 	public async Task NotifyActiveProfileChanged_ResetsStabilityWindow_AndDeploysOnlyOnce()
 	{
 		var root = Path.Combine(Path.GetTempPath(), "hd2-deployment-coordinator-" + Guid.NewGuid().ToString("N"));

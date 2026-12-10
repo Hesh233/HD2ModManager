@@ -760,6 +760,9 @@ namespace HD2ModManager.ViewModels
             RefreshDerivedStatus();
             RefreshHostDecorations();
             RefreshVpk();
+            RefreshPrimarySkeleton();
+            RefreshAnimationUploadNote();
+            RefreshSkeletonRepairNote();
             RefreshMaterialOptions();
             OnPropertyChanged(nameof(ProfileStatus));
             OnPropertyChanged(nameof(FileIntegritySummary));
@@ -1563,7 +1566,8 @@ namespace HD2ModManager.ViewModels
                 splitEmbeddedMaterials,
                 requireAllExternalMaterials,
                 _materialState,
-                _cachedMaterialDeliveryFactsNodeId == source.Id ? _cachedMaterialDeliveryFacts : null));
+                _cachedMaterialDeliveryFactsNodeId == source.Id ? _cachedMaterialDeliveryFacts : null,
+                _profiles));
         }
 
         private void OpenPatchResourceRepackaging()

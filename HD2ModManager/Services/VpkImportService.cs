@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using HD2ModCore.Domain;
 using HD2ModCore.Infrastructure;
 
 namespace HD2ModManager.Services;
@@ -59,6 +60,8 @@ public sealed record VpkProducedPackage(
     int AnimationThreads = AnimationThreadCount.Default)
 {
     public HD2ModManager.ViewModels.VpkTargetArmorOption? TargetArmor { get; init; }
+    public VpkOfflineBlinkOptions? OfflineBlink { get; init; }
+    internal ModNodeId? ExistingStudioModelId { get; init; }
 	public bool IsUpdate => UpdateTargetDirectory is not null;
 }
 
@@ -133,19 +136,9 @@ public sealed class VpkImportService
 	/// <summary>转换产出的报告文件名。它和 <c>vpk2patch/</c> 一起构成"这是产出目录"的标记。</summary>
 	private const string PackageReportFileName = "vpk2patch.json";
 
-	/// <summary>原骨架路线的产物命名前缀：模型包用 <c>[原比例模型]</c>，它的动画包用 <c>[原比例动画]</c>，
-	/// 挂点修正包用 <c>[骨骼挂点修正]</c>（2026-11-05 挂点对调拆分新增）。</summary>
-	public const string NativeModelPrefix = "[原比例模型]";
-	public const string NativeAnimationPrefix = "[原比例混合动画]";
+	/// <summary>单骨架路线的产物命名前缀：模型包用 <c>[单骨架模型]</c>，它的动画包用 <c>[单骨架动画]</c>。</summary>
     public const string SingleModelPrefix = "[单骨架模型]";
     public const string SingleAnimationPrefix = "[单骨架动画]";
-    public static string NativeAnimationName(string modelName)
-    {
-        var name = modelName.StartsWith(NativeModelPrefix, StringComparison.Ordinal) ? modelName[NativeModelPrefix.Length..] : modelName;
-        if (name.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase)) name = Path.GetFileNameWithoutExtension(name);
-        return NativeAnimationPrefix + "(" + name + ")";
-    }
-	public const string NativeGripFixPrefix = "[骨骼挂点修正]";
 
 	private readonly StoragePaths _paths;
 	private readonly string _gameDataDirectory;
@@ -343,6 +336,9 @@ public sealed class VpkImportService
 		{
 			foreach (var job in workload.Where(job => job.IsModel))
 			{
+				// 倍率视界：把本模型 VPK 路径交给弹窗按需解析几何；开关关闭时不会触发读取。
+				using var scaleVision = ScaleVisionContext.Set(new ScaleVisionRequest(
+					job.GroupName, ct => ScalePreviewLoader.FromVpkAsync(job.VpkPath, ct), job.VpkPath));
 				var decision = await requestModelDecisions(job.GroupName, cancellationToken).ConfigureAwait(false);
 				if (decision is null) throw new OperationCanceledException("已取消模型导入。", cancellationToken);
 				if (decision.BuildsSkeletonPackage
@@ -363,14 +359,14 @@ public sealed class VpkImportService
 				if (scale is null) throw new OperationCanceledException("已取消模型导入。", cancellationToken);
 				if (!double.IsFinite(scale.Value) || scale <= 0 || scale > 10)
 					throw new InvalidDataException("模型大小倍率必须大于 0 且不超过 10。");
-				decisions[job.VpkPath] = new VpkModelDecision(false, scale.Value, false);
+				decisions[job.VpkPath] = new VpkModelDecision(scale.Value, false);
 			}
 		}
 		workload = workload.Select(job => job.IsModel && decisions.TryGetValue(job.VpkPath, out var decision)
 			? job with
 			{
 				ModelScale = decision.ModelScale,
-				DirectoryPrefix = decision.UseNativeSkeleton ? NativeModelPrefix : decision.SingleHd2Skeleton ? SingleModelPrefix : null,
+				DirectoryPrefix = decision.SingleHd2Skeleton ? SingleModelPrefix : null,
 			}
 			: job).ToList();
 		var index = 0;
@@ -395,14 +391,19 @@ public sealed class VpkImportService
 				// 是真会发生的（实测八人包里就有一份重复的「手套Gloves关」）。两次都换进
 				// 同一个目录，后一个会静默盖掉前一个 —— 那正是我们要消灭的那种"看不出来"的错。
 				var existing = VpkSourceIdentity.FindExistingMod(_paths.ModsDirectory, job.VpkPath);
-				if (existing is not null && job.IsModel && decisions.TryGetValue(job.VpkPath, out var requestedMode)
-                    && requestedMode.BuildsSkeletonPackage)
+                decisions.TryGetValue(job.VpkPath, out var conversionDecision);
+                if (existing is not null && job.IsModel)
                 {
                     var existingPayload = ModNodePayloadLayout.TryGetExistingVpkPatchDirectory(existing.Directory) ?? ModNodePayloadLayout.GetVpkPatchDirectory(existing.Directory);
-                    var existingDual = File.Exists(Path.Combine(existingPayload, "source-skeleton.json"));
+                    // 双骨架已弃用：存量 source-skeleton 目录一律按"异族"处理——既不覆盖它的产物，
+                    // 也不用它的素体定义，本次导入会另建目录（2026-11-24 弃用 §4.2）。
+                    var deprecatedDual = File.Exists(Path.Combine(existingPayload, "source-skeleton.json"));
                     var existingSingle = File.Exists(Path.Combine(existingPayload, "single-skeleton.json"));
-                    if ((requestedMode.UseNativeSkeleton && !existingDual) || (requestedMode.SingleHd2Skeleton && !existingSingle))
-                        existing = null; // Keep the other family and its target mappings intact.
+                    // Blink makes a new pair: a canceled or rejected bake cannot change the old node or its profile.
+                    // An ordinary reimport must not overwrite a model carrying a certified blink binding either.
+                    if (deprecatedDual || existingSingle != (conversionDecision?.SingleHd2Skeleton == true)
+                        || conversionDecision?.OfflineBlink is not null || VpkOfflineBlinkBuildService.HasBinding(existing.Directory))
+                        existing = null;
                 }
                 if (existing is not null && !updatedTargets.Add(Path.GetFullPath(existing.Directory)))
 					existing = null;
@@ -417,11 +418,21 @@ public sealed class VpkImportService
 					if (!File.Exists(reuseModelPath)) reuseModelPath = null;
 				}
 
-				var result = await ConvertOneAsync(
-					executable, job.VpkPath, raw,
-					job.MaterialSourceListPath, switchListPath, job.IdNamespaceSource, job.IsModel,
+                var conversionVpk = job.VpkPath;
+                var materialSourceList = job.MaterialSourceListPath;
+                if (conversionDecision?.OfflineBlink is { } blink)
+                {
+                    var frozen = await VpkOfflineBlinkBuildService.FreezeSourceAsync(job.VpkPath,
+                        raw + "-blink-source", blink.SourceSha256, cancellationToken).ConfigureAwait(false);
+                    materialSourceList = WritePathList(Path.GetDirectoryName(frozen)!, "material-sources.txt",
+                        File.ReadLines(materialSourceList).Select(path => string.Equals(path, job.VpkPath, StringComparison.OrdinalIgnoreCase) ? frozen : path));
+                    conversionVpk = frozen;
+                }
+                var result = await ConvertOneAsync(
+                    executable, conversionVpk, raw,
+                    materialSourceList, switchListPath, job.IdNamespaceSource, job.IsModel,
 					cancellationToken, onProgress, job.ModelScale,
-					decisions.TryGetValue(job.VpkPath, out var conversionDecision) && conversionDecision.UseNativeSkeleton, job.DirectoryPrefix, reuseModelPath, conversionDecision?.SingleHd2Skeleton == true).ConfigureAwait(false);
+					job.DirectoryPrefix, reuseModelPath, conversionDecision?.SingleHd2Skeleton == true).ConfigureAwait(false);
 				if (result.PatchDirectory is null)
 				{
 					items.Add(new VpkImportItem(job.VpkPath, VpkImportOutcome.Skipped, null,
@@ -432,18 +443,7 @@ public sealed class VpkImportService
 				// Calibrate before import/swap: the library protects committed files as read-only.
 				// The snapshot travels with the payload; later Lua/animation builds only validate it.
 				if (job.DirectoryPrefix is not null)
-				{
-                    if (decisions[job.VpkPath].SingleHd2Skeleton)
-                        await VpkAnimationBuildService.PrepareSingleModelAsync(result.PatchDirectory, cancellationToken).ConfigureAwait(false);
-                    else
-                    {
-					onStage?.Invoke($"正在入库前校准原武器骨：{name}");
-					await VpkAnimationBuildService.PrepareStagedNativeModelAsync(
-						result.PatchDirectory, cancellationToken,
-						existing is null ? null : NativeSkeletonProjectService.ResolveConfig(existing.Directory))
-						.ConfigureAwait(false);
-                    }
-				}
+                    await VpkAnimationBuildService.PrepareSingleModelAsync(result.PatchDirectory, cancellationToken).ConfigureAwait(false);
 
 				if (existing is not null)
 				{
@@ -487,7 +487,7 @@ public sealed class VpkImportService
 				// "原始转换"或者换个参数重转，就只能重新去下载一遍来源包。
 				// 这也正是这套目录约定：根 = 来源，vpk2patch/ = 转换产物，
 				// Overwrite/ = 在产物上再改出来的变体。
-				File.Copy(job.VpkPath, Path.Combine(target, Path.GetFileName(job.VpkPath)), overwrite: true);
+				File.Copy(conversionVpk, Path.Combine(target, Path.GetFileName(conversionVpk)), overwrite: true);
 
 				await File.WriteAllTextAsync(Path.Combine(target, PackageReportFileName), result.ReportJson, cancellationToken)
 					.ConfigureAwait(false);
@@ -498,7 +498,7 @@ public sealed class VpkImportService
 						&& decisions.TryGetValue(job.VpkPath, out var wantAnimation) && wantAnimation.GenerateAnimation,
                     SingleHd2Skeleton: decisions.TryGetValue(job.VpkPath, out var newMode) && newMode.SingleHd2Skeleton,
                     AnimationThreads: newMode?.AnimationThreads ?? AnimationThreadCount.Default)
-                { TargetArmor = newMode?.TargetArmor });
+                { TargetArmor = newMode?.TargetArmor, OfflineBlink = newMode?.OfflineBlink });
 				items.Add(new VpkImportItem(job.VpkPath, VpkImportOutcome.Converted, directoryName, null,
 					result.Units, result.Materials, result.Textures, result.Notes));
 			}
@@ -810,7 +810,6 @@ public sealed class VpkImportService
 		CancellationToken cancellationToken,
 		Action<string, int, int, string>? onProgress = null,
 		double modelScale = 1,
-		bool sourceSkeleton = false,
 		string? nativePrefix = null,
 		string? reuseModelPath = null,
         bool singleHd2Skeleton = false)
@@ -862,14 +861,6 @@ public sealed class VpkImportService
 			arguments.AddRange(["--component-source-list", componentSourceListPath]);
 
 		if (singleHd2Skeleton) arguments.Add("--single-hd2-skeleton");
-
-		// 原骨架路线：保留 L4D2 来源骨架（产出 source-skeleton.json 清单，配套动画靠它）；
-		// 素体显示名带前缀，护甲映射页里也能一眼认出这是原比例模型。
-		if (sourceSkeleton)
-		{
-			arguments.Add("--source-skeleton");
-			
-		}
 
 		if (isModel && !string.IsNullOrWhiteSpace(nativePrefix))
             arguments.AddRange(["--name", nativePrefix + Path.GetFileNameWithoutExtension(vpkPath)]);

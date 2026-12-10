@@ -51,8 +51,11 @@ class IKChainConfig:
 
 FINGER_AXIS_POLICY = "native-axis-source-length-finger-chain-v1"
 IK_BEND_PLANE_REVISION = "relative-normal-reject-r1"
-LEG_IK_REVISION = "single-leg-bind-pole-soft-reach-r1"
+LEG_IK_REVISION = "single-leg-clip-startup-hinge-continuity-r4"
+LEG_IK_STARTUP_POLICY = "first-reliable-pre-ik-bend-hemisphere-v1"
 LEG_IK_SOFT_RATIO = 0.015
+_LEG_NEAR_STRAIGHT_COS = 0.9659258262890683  # cos(15 degrees)
+_LEG_HOLD_COS = 0.9986295347545738  # cos(3 degrees)
 
 
 @dataclass
@@ -516,11 +519,9 @@ def modify_animation_with_world_compensation(
                 leg_states[name] = {}
     leg_ik_evaluations = 0
     leg_ik_max_target_displacement = 0.0
-    previous_sample_time = sample_times[0]
 
-    for time in sample_times:
-        leg_delta_time = max(0.0, (time - previous_sample_time) / 1000.0)
-        previous_sample_time = time
+    def prepare_pose(time):
+        """Sample and apply effective offsets/rotations, before any IK modifies the pose."""
         local_transforms = [
             WorldTransform(
                 position=list(transform.position),
@@ -643,6 +644,25 @@ def modify_animation_with_world_compensation(
                 if multiplier != 0.0:
                     rotation = quat_scale_angle(rotation, multiplier)
             local_transforms[transform_index].rotation = list(rotation)
+        return local_transforms, original_world, new_world_positions, new_local_positions
+
+    if leg_states:
+        # R2's playback interval is authoritative; its trailing guard key may
+        # still be baked but must not supply the first trusted hinge.
+        duration = (playback_reference.animation_length if reference_dense else
+                    source_animation_length if preserve_playback_timing else last_transform_time / 1000.0)
+        startup_axes = _find_leg_startup_axes(
+            sample_times, duration * 1000.0, prepare_pose, unit.parents,
+            {name: ik_indices[name] for name in leg_states}, config.leg_ik_bind_axes,
+        )
+        for name, axis in startup_axes.items():
+            leg_states[name]['hinge_normal'] = axis
+
+    previous_sample_time = sample_times[0]
+    for time in sample_times:
+        leg_delta_time = max(0.0, (time - previous_sample_time) / 1000.0)
+        previous_sample_time = time
+        local_transforms, original_world, new_world_positions, new_local_positions = prepare_pose(time)
 
         if apply_ik_correction:
             fk_targets = {}
@@ -994,42 +1014,121 @@ def derive_leg_bind_axes(unit, bones, chains):
     return result
 
 
-def _apply_stable_leg_ik(local, parents, root, mid, end, target, target_rotation,
-                         *, state, bind_axis, delta_time):
-    """Single normal clips only: trusted hinge sign, parent-local pole, soft reach.
-
-    Keep source bend planes outside the singular zone; inside 15 degrees keep
-    their continuous hemisphere rather than normalizing a sign change into a
-    knee orbit. State is owned by one leg of one clip, not shared across clips.
-    """
-    world = _calculate_world_transforms(local, parents, (root, mid, end))
+def _leg_bend_input(world, root, mid, end):
+    """Return lengths and the signed geometric hinge, in this thigh's frame."""
     a = vec_sub(world[mid].position, world[root].position)
     b = vec_sub(world[end].position, world[mid].position)
-    la, lb = _distance(a,[0.,0.,0.]), _distance(b,[0.,0.,0.])
+    la, lb = _distance(a, [0., 0., 0.]), _distance(b, [0., 0., 0.])
     if la < 1e-8 or lb < 1e-8:
-        return
-    normal = _cross(a,b)
-    near_straight = sum(x*y for x,y in zip(a,b))/(la*lb) > 0.9659258262890683
-    cached = state.get('hinge_normal', bind_axis)
-    axis = list(cached)
-    if _distance(normal,[0.,0.,0.]) >= la*lb*1e-5:
+        return None
+    cosine = sum(x*y for x, y in zip(a, b)) / (la*lb)
+    normal = _cross(a, b)
+    axis = None
+    if _distance(normal, [0., 0., 0.]) >= la*lb*1e-5:
         axis = quat_inverse_rotate(world[root].rotation, _normalize_vector(normal))
-        # A reliable first source pose seeds the clip; bind only resolves an
-        # ambiguous initial near-straight pose. Do not force a static bind sign
-        # onto an already well-bent source pose in a different orientation.
-        trust_history = 'hinge_normal' in state or sum(x*y for x,y in zip(a,b))/(la*lb) > 0.9986295347545738
-        if near_straight and trust_history and sum(x*y for x,y in zip(axis,cached)) < 0.:
-            axis = [-v for v in axis]
+    return a, la, lb, cosine, axis
+
+
+def _select_leg_hinge(segment, rotation, cosine, geometry_axis, cached, has_history):
+    if geometry_axis is None:
+        return list(cached)
+    if cosine <= _LEG_NEAR_STRAIGHT_COS or not (has_history or cosine > _LEG_HOLD_COS):
+        return geometry_axis
+    axis = geometry_axis
+    if sum(x*y for x, y in zip(axis, cached)) < 0.:
+        axis = [-v for v in axis]
+    # Below 3 degrees hold the last thigh-local hinge, projecting onto the
+    # current segment-normal plane. Smoothly trust the geometry up to 15.
+    from math import acos, pi
+    segment = _normalize_vector(quat_inverse_rotate(rotation, segment))
+    projection = sum(x*y for x, y in zip(cached, segment))
+    held = vec_sub(cached, [v*projection for v in segment])
+    if _distance(held, [0., 0., 0.]) > 1e-8:
+        held = _normalize_vector(held)
+        flex = acos(max(-1., min(1., cosine)))
+        reliability = max(0., min(1., (flex - 3.*pi/180.) / (12.*pi/180.)))
+        reliability = reliability*reliability*(3. - 2.*reliability)
+        axis = _normalize_vector(vec_lerp(held, axis, reliability), held)
+    return axis
+
+
+def _find_leg_startup_axes(sample_times, duration_ms, prepare_pose, parents, chains, bind_axes):
+    """Look ahead only to the first trustworthy input pose of each leg.
+
+    Replay the held hinge through the leading ambiguous poses, without solving
+    IK. If that history would switch hemispheres at the first well-bent pose,
+    use that same clip/leg's signed thigh-local hinge to initialize frame zero.
+    An already-bent start, consistent history, or absent reliable bend keeps
+    the original initialization. Do not seed the temporal pole or joint roll.
+    """
+    pending = dict(chains)
+    held = {}
+    seeds = {}
+    for time in sample_times:
+        if not pending or time > duration_ms:
+            break
+        local, _, _, _ = prepare_pose(time)
+        world = _calculate_world_transforms(local, parents, (end for _, _, end in pending.values()))
+        for name, (root, mid, end) in list(pending.items()):
+            bend = _leg_bend_input(world, root, mid, end)
+            if bend is None:
+                continue
+            segment, _, _, cosine, geometry_axis = bend
+            if cosine <= _LEG_NEAR_STRAIGHT_COS and geometry_axis is not None:
+                if name in held and sum(x*y for x, y in zip(geometry_axis, held[name])) < 0.:
+                    seeds[name] = geometry_axis
+                del pending[name]
+            else:
+                held[name] = _select_leg_hinge(segment, world[root].rotation, cosine, geometry_axis,
+                                               held.get(name, bind_axes[name]), name in held)
+    return seeds
+
+
+def _apply_stable_leg_ik(local, parents, root, mid, end, target, target_rotation,
+                         *, state, bind_axis, delta_time):
+    """Single normal clips only: trusted hinge sign, parent-local pole, soft reach."""
+    world = _calculate_world_transforms(local, parents, (root, mid, end))
+    bend = _leg_bend_input(world, root, mid, end)
+    if bend is None:
+        return
+    segment, la, lb, cosine, geometry_axis = bend
+    axis = _select_leg_hinge(segment, world[root].rotation, cosine, geometry_axis,
+                            state.get('hinge_normal', bind_axis), 'hinge_normal' in state)
     state['hinge_normal'] = list(axis)
     _apply_two_bone_ik(
         local, parents, root, mid, end, target, target_rotation,
         pole_state=state, soft_distance=(la+lb)*LEG_IK_SOFT_RATIO,
-        # Limit only the singular-zone pole/roll, not legitimate fast motion
-        # of an already bent leg. A half second permits the full rotation.
-        delta_time=delta_time if near_straight else max(delta_time, .5), preserve_bend_frame=True,
+        # Keep the real sample interval. The solver derives a continuous
+        # pole/roll budget from BOTH input and solved flexion, after reach
+        # clamping. Never release accumulated roll at a hard 15-degree switch.
+        delta_time=delta_time, leg_continuity=True, preserve_bend_frame=True,
         hinge_axis=axis, reference_direction=vec_sub(world[end].position,world[root].position),
         reject_unreliable_bend_normal=True,
     )
+
+
+
+def _leg_continuity_budget(input_cosine, first_length, second_length,
+                           solved_distance, delta_time):
+    """Smooth single-leg pole/roll budget; not a foot-position filter.
+
+    A bent input can solve almost straight when the requested foot is near or
+    beyond reach. Use the more singular of the input and actual clamped output.
+    The old 15-degree switch jumped from 24 to 360 degrees at 30 Hz; here the
+    real-time budget holds through 15 degrees and smoothly releases by 30.
+    """
+    from math import acos, pi
+    input_flex = acos(max(-1., min(1., input_cosine)))
+    solved_cosine = ((solved_distance*solved_distance
+                      - first_length*first_length - second_length*second_length)
+                     / (2.*first_length*second_length))
+    solved_flex = acos(max(-1., min(1., solved_cosine)))
+    flex = min(input_flex, solved_flex)
+    release = max(0., min(1., (flex - pi/12.) / (pi/12.)))
+    release = release*release*(3. - 2.*release)
+    real_dt = max(0., delta_time)
+    budget_dt = real_dt + (max(real_dt, .5) - real_dt)*release
+    return budget_dt, input_flex, solved_flex
 
 
 def _apply_two_bone_ik(
@@ -1048,6 +1147,7 @@ def _apply_two_bone_ik(
     hinge_axis=None,
     reference_direction=None,
     reject_unreliable_bend_normal=False,
+    leg_continuity=False,
 ):
     """Adjust a direct two-bone chain while preserving position and end rotation."""
     current = _calculate_world_transforms(local_transforms, parents, (root_index, mid_index, target_index))
@@ -1075,6 +1175,16 @@ def _apply_two_bone_ik(
             clamped_distance = maximum - soft * exp(-(target_distance - threshold) / soft)
     if target_distance < 1e-8:
         direction = _normalize_vector(first_vector)
+    if leg_continuity:
+        # This distance is exactly the one used below for the solved triangle,
+        # including unequal limb lengths and soft reach. No parallel estimate
+        # of final extension that can drift from the actual solver policy.
+        delta_time, input_flex, solved_flex = _leg_continuity_budget(
+            sum(a*b for a,b in zip(first_vector,second_vector))/(first_length*second_length),
+            first_length, second_length, clamped_distance, delta_time,
+        )
+        if pole_state is not None:
+            pole_state['leg_continuity'] = (delta_time, input_flex, solved_flex)
 
     current_mid_offset = vec_sub(mid.position, root.position)
     current_parallel = [

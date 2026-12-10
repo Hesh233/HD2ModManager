@@ -36,6 +36,7 @@ namespace HD2ModManager.Views
                 previous.EditImageRequested -= OnEditImageRequested;
                 previous.EditNameRequested -= OnEditNameRequested;
                 previous.EditDescriptionRequested -= OnEditDescriptionRequested;
+                previous.UploadAnimationFileRequested -= OnUploadAnimationFileRequested;
             }
 
             if (e.NewValue is ModDetailsPageViewModel current)
@@ -43,7 +44,21 @@ namespace HD2ModManager.Views
                 current.EditImageRequested += OnEditImageRequested;
                 current.EditNameRequested += OnEditNameRequested;
                 current.EditDescriptionRequested += OnEditDescriptionRequested;
+                current.UploadAnimationFileRequested += OnUploadAnimationFileRequested;
             }
+        }
+
+        private void OnUploadAnimationFileRequested(object? sender, EventArgs e)
+        {
+            if (DataContext is not ModDetailsPageViewModel details) return;
+            var dialog = new OpenFileDialog
+            {
+                Title = "选择要替换的动画资源",
+                Filter = "动画资源包|*.zip;*.patch_*|所有文件|*.*",
+                Multiselect = false,
+            };
+            if (dialog.ShowDialog() != true) return;
+            _ = details.BeginAnimationUploadAsync(dialog.FileName);
         }
 
         private void OnEditImageRequested(object? sender, EventArgs e)

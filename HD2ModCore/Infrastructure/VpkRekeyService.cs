@@ -81,6 +81,27 @@ public static class VpkRekeyService
 		bool recordTarget = true)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(modSelector);
+		if (modDirectory is not null && NativeFirstArmorMode.AppliesTo(modDirectory))
+		{
+			if (headMergeIntoBody)
+				return VpkRekeyOutcome.Failed("原生优先模式需要独立头身，不能把头盔合进原生胸部。");
+			if (targetArchiveIds.Count > 1)
+				return VpkRekeyOutcome.Failed("原生优先模式只登记一个目标护甲，不生成覆盖 patch。");
+			var prior = await VpkModWardrobeService.ReadAsync(modDirectory, cancellationToken).ConfigureAwait(false);
+			var id = targetArchiveIds.FirstOrDefault();
+			var name = string.Equals(id, prior.TargetArmorArchiveId, StringComparison.OrdinalIgnoreCase)
+				? prior.TargetArmorName ?? id : id;
+			if (recordTarget)
+				await VpkModWardrobeService.WriteAsync(modDirectory, prior with
+				{
+					TargetArmorArchiveId = id,
+					TargetArmorName = name,
+				}, cancellationToken).ConfigureAwait(false);
+			return new VpkRekeyOutcome(true, null, 0, 0, id is null ? [] : [id], name is null ? [] : [name])
+			{
+				Warnings = ["原生优先：只登记目标，不覆盖护甲。未有经过验证的运行时接管时保留原生。"],
+			};
+		}
 		var gameData = context.GameDataFolder;
 		if (string.IsNullOrWhiteSpace(gameData) || !Directory.Exists(gameData))
 			return VpkRekeyOutcome.Failed("没有配置游戏 data 目录：换甲要读目标护甲与隐藏 Unit。");

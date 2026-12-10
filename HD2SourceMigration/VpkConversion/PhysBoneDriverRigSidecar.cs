@@ -25,39 +25,6 @@ public static class PhysBoneDriverRigSidecar
 	public const string FileName = "physbone-driver-rig.bin";
 
 	/// <summary>
-	/// 把"源骨显示名 → 导出节点名"映射应用到 driver 事实上，并把线性量换算成米。
-	/// <para>
-	/// 名字映射与 <see cref="PhysBoneRigSidecar.ForNativeSkeleton"/> 同一张表：
-	/// manifest 里每根骨都带 <c>SourceName</c>（原始名）与 <c>Name</c>（导出名）。
-	/// driver 骨、父骨、控制骨三者都必须换成本地能 <c>has_node</c> 到的导出名——
-	/// 运行时按名字解析节点，查不到的骨会被逐根跳过并记账。
-	/// </para>
-	/// <para>
-	/// 位置换算：英寸 → 米 × 模型倍率（与单骨架路线的统一换算一致）。
-	/// 触发四元数与输出四元数是方向量，不缩放。帧映射保持单位四元数
-	/// （native 路线保留完整 Source 层级，无跨帧换算）。
-	/// </para>
-	/// </summary>
-	public static IReadOnlyList<SourceQuatInterpDriverFact> ForNativeSkeleton(
-		IReadOnlyList<SourceQuatInterpDriverFact> facts, double modelScale,
-		Retarget.NativeSourceManifest? manifest = null)
-	{
-		if (!double.IsFinite(modelScale) || modelScale <= 0 || modelScale > 10)
-			throw new ArgumentOutOfRangeException(nameof(modelScale));
-		var scale = Retarget.RetargetConstants.InchesToMetres * modelScale;
-		// Native/multi rigs must never acquire the single-only v3 behavior.
-		var scaled = ScalePositions(facts, scale).Select(f => f with { RuntimeControlBind = null }).ToArray();
-		if (manifest is null) return scaled;
-		var names = manifest.Bones.ToDictionary(b => b.SourceName ?? b.Name, b => b.Name);
-		return scaled.Select(fact => fact with
-		{
-			BoneName = names.GetValueOrDefault(fact.BoneName, fact.BoneName),
-			ParentName = names.GetValueOrDefault(fact.ParentName, fact.ParentName),
-			ControlName = names.GetValueOrDefault(fact.ControlName, fact.ControlName),
-		}).ToArray();
-	}
-
-	/// <summary>
 	/// 单骨架（Snap 塌缩）路线的 driver 事实：名字三方已由 <c>RetargetResult.DriverFrames</c>
 	/// 解析为最终节点名，这里把**世界 bind 位置从源英寸折算成米**（与弹簧参数同口径；
 	/// 运行时只写旋转不用位置，折算只为诊断口径一致），并做名字三方校验。

@@ -96,8 +96,12 @@ public sealed class CustomModelReconciler
 
 		var snapshot = await registry.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
 		var models = snapshot.Document.ModelDefinitions;
+		// 原生骨架来源（直接改写原生护甲 unit 的 Mod）没有 custom-model.json，但同样由磁盘上的
+		// Mod 目录背书；它们的增删由 NativeSkeletonSourceService 负责。这里不认它们，
+		// 每次刷新都会被判成孤儿——首次只标记、下一次就把映射全解散掉。
 		var missing = models
-			.Where(model => !catalog.Entries.ContainsKey(model.Key))
+			.Where(model => !catalog.Entries.ContainsKey(model.Key)
+				&& !NativeSkeletonSourceCatalog.IsNativeModelKey(model.Key))
 			.ToArray();
 		if (missing.Length == 0)
 		{

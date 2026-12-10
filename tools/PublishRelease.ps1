@@ -249,12 +249,11 @@ function Assert-ReleaseLayout {
     & (Join-Path $PackageDirectory 'anim_batch_mod\runtime\python.exe') -X utf8 (Join-Path $repoRoot 'tools\check_animation_config.py') --manager-root $PackageDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Animation configuration drift in release stage; do not publish stale defaults.' }
 
-    & (Join-Path $PackageDirectory 'anim_batch_mod\runtime\python.exe') -X utf8 (Join-Path $repoRoot 'tools\check_attachment_profile.py') --manager-root $PackageDirectory --source-policy (Join-Path $repoRoot 'HD2PhysBoneCompat\src\production\attachment_repair_policy.json')
+    & (Join-Path $PackageDirectory 'anim_batch_mod\runtime\python.exe') -X utf8 (Join-Path $repoRoot 'tools\check_attachment_profile.py') --manager-root $PackageDirectory --source-root (Join-Path $repoRoot 'HD2PhysBoneCompat\src')
     if ($LASTEXITCODE -ne 0) { throw 'Release profile/version/skeleton configuration drift.' }
-    & dotnet build (Join-Path $repoRoot 'tools\ManagerPackageSupport\ManagerPackageSupport.csproj') -c Release --no-restore -v quiet
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot build production profile release verifier.' }
-    & dotnet (Join-Path $repoRoot 'tools\ManagerPackageSupport\bin\Release\net10.0\ManagerPackageSupport.dll') companion-check $PackageDirectory
-    if ($LASTEXITCODE -ne 0) { throw 'Release Core/profile/skeleton mismatch.' }
+    # 2026-11-26：双骨架 / B3 配套包（NativeRuntimeCompanionPackageExport + 挂点修正 Lua）已删除，
+    # 原先的 `ManagerPackageSupport companion-check` 校验的正是这套产物，随之移除。
+    # 物理（physics）与静态 PE/IL 审计仍可用：dotnet ... ManagerPackageSupport.dll physics-check <dir>
 
     $requiredFiles = @(
         'HD2ModManager.exe',

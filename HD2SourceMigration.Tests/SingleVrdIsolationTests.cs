@@ -49,12 +49,12 @@ public sealed class SingleVrdIsolationTests
         Assert.Equal(fact.BoneName,copy.BoneName);Assert.Null(copy.RuntimeControlBind);
     }
     [Fact]
-    public void NativeSidecarCannotOptIntoSingleV3EvenWithInheritedCalibration()
+    public void SingleDriverRejectsFactsWithoutControlBind()
     {
-        var fact=new SourceQuatInterpDriverFact(0,"driver","hips","head",Vec3.Zero,[],Quat.Identity,Quat.Identity,Quat.Identity);
-        var native=Assert.Single(PhysBoneDriverRigSidecar.ForNativeSkeleton([fact],1));
-        Assert.Null(native.RuntimeControlBind);
-        Assert.Throws<InvalidDataException>(()=>PhysBoneDriverRigSidecar.ForSingleSkeleton([native],1));
+        // 双骨架（native sidecar）路线已删除，这里只保留它当时防的那条真实约束：
+        // 没有 control bind 的 driver 事实不能进入单骨架 v3 口径。
+        var fact=new SourceQuatInterpDriverFact(0,"driver","hips","head",Vec3.Zero,[],Quat.Identity,Quat.Identity,null);
+        Assert.Throws<InvalidDataException>(()=>PhysBoneDriverRigSidecar.ForSingleSkeleton([fact],1));
     }
     [Fact]
     public void SingleDriverCalibrationUsesFinalAxesAndCanonicalControlBind()

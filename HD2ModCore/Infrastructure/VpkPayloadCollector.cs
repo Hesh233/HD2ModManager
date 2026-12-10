@@ -61,7 +61,10 @@ public static class VpkPayloadCollector
 		WardrobeSectionMapFile.FileName,   // sections.json
 		SectionGroupFile.FileName,         // components.json
 		VpkCustomModelFile.FileName,       // custom-model.json
-		"source-skeleton.json",           // native bind/control contract, required before calibration
+		// 双骨架已弃用，但这一行**必须保留**：它只做"原样搬运"，是存量双骨架包重新导入时
+		// 唯一的护栏——丢了它，Mod 目录会缺结构文件且全程无报错。拒绝发生在
+		// NativeSkeletonRebuildPlan.FromPayload（抛错），不在这里（2026-11-24 弃用 §3-1）。
+		"source-skeleton.json",
 		"single-skeleton.json",           // single-route control/driver contract
 	];
 

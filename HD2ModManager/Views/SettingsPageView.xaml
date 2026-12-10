@@ -20,13 +20,25 @@
                     <CheckBox x:Name="AskToInstallSkeletonAnimationToggle" Style="{StaticResource AppToggleSwitch}"
                               Content="是否询问安装骨架动画"
                               IsChecked="{Binding AskToInstallSkeletonAnimation, Mode=TwoWay}" Margin="0,12,0,0"/>
-                    <TextBlock Text="默认关闭：VPK 导入不弹窗，按默认倍率 1 安装非骨架原版。开启后询问格式、倍率、替换护甲和动画线程；双骨架由下方开关单独控制。"
+                    <TextBlock Text="默认开启：VPK 导入询问格式、倍率、替换护甲和动画线程；关闭后不弹窗，按默认倍率 1 安装非骨架原版。ZIP 中的 Patch 护甲模型由下方开关控制。"
                                Style="{StaticResource AppSupportingText}" Margin="0,6,0,0" TextWrapping="Wrap"/>
-                    <CheckBox x:Name="EnableDualSkeletonAnimationVersionToggle" Style="{StaticResource AppToggleSwitch}"
-                              IsChecked="{Binding EnableDualSkeletonAnimationVersion, Mode=TwoWay}" Margin="0,12,0,0"
-                              ToolTip="默认关闭：导入格式选择不显示双骨架；关闭询问骨架动画时，此开关不会改变非骨架导入。">
-                        <TextBlock Text="是否双骨架动画版本，当前挂点修正的性能未优化，用户别开" TextWrapping="Wrap"/>
+                    <CheckBox x:Name="EnablePatchSkeletonConversionToggle" Style="{StaticResource AppToggleSwitch}"
+                              IsChecked="{Binding EnablePatchSkeletonConversion, Mode=TwoWay}" Margin="0,12,0,0"
+                              ToolTip="默认开启：检测 Patch 护甲模型，询问制作原模型骨架动画或取消，并复用单骨架的倍率、替换护甲、动画线程流程；不启用双骨架。关闭后 ZIP 按原流程导入。">
+                        <TextBlock Text="是否开启patch转换骨架功能" TextWrapping="Wrap"/>
                     </CheckBox>
+                    <CheckBox x:Name="PatchSkeletonUniformRootScaleToggle" Style="{StaticResource AppToggleSwitch}"
+                              IsChecked="{Binding PatchSkeletonUniformRootScale, Mode=TwoWay}" Margin="0,12,0,0"
+                              ToolTip="默认开启：以根骨等比缩放、子骨继承缩放，并在缩放后自动补偿高度，使角色接地与缩放前一致；修复胸、头等部位缩放不对齐。关闭后保留来源模型比例，逐骨定位。仅影响之后新转换的 Patch 骨架包。">
+                        <TextBlock Text="Patch 骨架转换：根骨等比缩放并保持接地" TextWrapping="Wrap"/>
+                    </CheckBox>
+                    <TextBlock Text="仅在「patch转换骨架功能」开启时生效；改完后需重新转换一次才会作用到新包。" Style="{StaticResource AppSupportingText}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                    <CheckBox x:Name="EnableScaleVisionCompareToggle" Style="{StaticResource AppToggleSwitch}"
+                              IsChecked="{Binding EnableScaleVisionCompare, Mode=TwoWay}" Margin="0,12,0,0"
+                              ToolTip="开启后：单骨架导入在输入模型大小倍率时，弹出倍率视界窗口。左侧按倍率实时渲染输入模型（仅线框/纯色，不加载贴图），右侧显示固定大小的 B-01 护甲正面参考图；两个视口镜头一致、一左一右，改倍率只改模型大小。倍率确认后窗口自动关闭。">
+                        <TextBlock Text="是否打开倍率视界窗口比较缩放大小" TextWrapping="Wrap"/>
+                    </CheckBox>
+                    <TextBlock Text="默认开启。仅用于导入时直观对比模型倍率，不改变转换参数或输出。" Style="{StaticResource AppSupportingText}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                     <Grid Margin="0,14,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="150"/>
@@ -70,12 +82,6 @@
 
             <Border Style="{StaticResource CardContainer}" Margin="{StaticResource CardStackMargin}">
                 <StackPanel>
-                    <TextBlock Text="内置 lua" Style="{StaticResource AppCardTitle}"/>
-                    <CheckBox Style="{StaticResource AppToggleSwitch}" Margin="0,12,0,0"
-                              Content="启用管理器内置 lua 类功能"
-                              IsChecked="{Binding BuiltInLuaEnabled, Mode=TwoWay}"
-                              ToolTip="这是所有内置 Lua 功能的唯一入口。关闭后管理器不再占用游戏启动入口（boot），内置功能只能以外置补丁包形式提供。"/>
-                    <TextBlock Text="{Binding BuiltInLuaNote}" Style="{StaticResource AppSupportingText}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                     <Grid Margin="0,14,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="150"/>
@@ -177,6 +183,22 @@
                             <CheckBox Style="{StaticResource AppToggleSwitch}" Content="自动检查" IsChecked="{Binding AutoUpdateAssetMetadata, Mode=TwoWay}"/>
                         </StackPanel>
                     </Grid>
+
+                    <Separator Margin="0,18,0,14"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="导出 zip 文件夹" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="把配置页里每个 Mod 实际会部署的那份 patch 各打一个 zip，文件名用配置页里的名字，有配图一起打包，输出到管理器目录下的 zip-output。"
+                                   Style="{StaticResource AppSupportingText}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                        <Button Grid.Column="2" Style="{StaticResource AppPrimaryButton}" Content="导出 zip 文件夹"
+                                Command="{Binding ExportProfileZipsCommand}" Margin="8,0,0,0"/>
+                    </Grid>
+                    <TextBlock Text="{Binding ProfileZipExportHint}" Style="{StaticResource AppSupportingText}"
+                               Margin="150,6,0,0" TextWrapping="Wrap"/>
 
                     <Separator Margin="0,18,0,14"/>
                     <TextBlock Text="Game Data 索引状态检查" FontWeight="SemiBold"/>

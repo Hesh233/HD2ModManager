@@ -25,6 +25,7 @@ public sealed class ModLibraryImporter : IModLibraryImporter
 	private readonly PatchFileNormalizer _normalizer;
 	private readonly SevenZipArchiveExtractor _archiveExtractor;
 	private readonly ImportTemporaryDirectoryManager _temporaryDirectories;
+	internal PendingLibraryImport? PendingImport { get; init; }
 
 	public ModLibraryImporter(
 		StoragePaths paths,
@@ -383,7 +384,7 @@ public sealed class ModLibraryImporter : IModLibraryImporter
 				? $"{sourceDisplayName}-{node.Metadata.Name}"
 				: BuildDisplayName(sourceDisplayName, node.RelativePath);
 			var flatDirName = CreateUniqueDirectoryName(_paths.ModsDirectory, directoryDisplayName, usedNames);
-			var destDir = Path.Combine(_paths.ModsDirectory, flatDirName);
+			var destDir = PendingImport?.Stage(node.Id, flatDirName) ?? Path.Combine(_paths.ModsDirectory, flatDirName);
 			Directory.CreateDirectory(destDir);
 			foreach (var sourceRelativePath in sourceRelativePaths.Distinct(StringComparer.OrdinalIgnoreCase))
 			{
@@ -403,9 +404,12 @@ public sealed class ModLibraryImporter : IModLibraryImporter
 			nodes[kvp.Key] = node with
 			{
 				RelativePath = flatDirName,
+				// The scan preceded normalization; store the base groups now present on disk.
+				PatchGroups = ReadStoredPatchGroups(destDir, cancellationToken),
 				Metadata = node.Metadata with { Name = ResolveStoredNodeDisplayName(node, directoryDisplayName, manifest) },
 				Children = Array.Empty<ModNodeId>(),
 			};
+			PendingImport?.Publish(destDir, nodes[kvp.Key]);
 		}
 
 		return imported with
@@ -1161,8 +1165,11 @@ public sealed class ModLibraryImporter : IModLibraryImporter
 		var report = VpkConversionReport.TryRead(destDir);
 		// 归档段直接取自目录里的文件名：报告可能缺失，而文件名永远在。
 		var archive = SectionalPatchManifestFile.ReadArchiveHex16(payload);
+		// 来源自带的清单里可能有转换阶段写好的用户可见名字（例如「模型内置材质」）；
+		// 这份路由没有 VPK 转换报告，只靠报告重建会把名字丢掉，所以先把它当上一版传进去。
+		var previous = SectionalPatchManifestFile.TryRead(payload);
 
-		var document = SectionalPatchManifestFile.Build(payload, archive, report, DateTimeOffset.UtcNow);
+		var document = SectionalPatchManifestFile.Build(payload, archive, report, DateTimeOffset.UtcNow, null, previous);
 		if (document.Patches.Count == 0) return;
 		_ = SectionalPatchManifestFile.TryWrite(payload, document);
 	}
@@ -1207,15 +1214,17 @@ public sealed class ModLibraryImporter : IModLibraryImporter
 		foreach (var file in Directory.EnumerateFiles(sourceDir))
 		{
 			cancellationToken.ThrowIfCancellationRequested();
-			if (string.Equals(Path.GetFileName(file), ImportTemporaryMarkerFileName, StringComparison.OrdinalIgnoreCase))
-				continue;
-			var destination = Path.Combine(destDir, Path.GetFileName(file));
+			var name = Path.GetFileName(file);
+			if (name.Equals(ImportTemporaryMarkerFileName, StringComparison.OrdinalIgnoreCase)
+				|| name.Equals(PendingLibraryImport.AttemptFileName, StringComparison.OrdinalIgnoreCase)) continue;
+			var destination = Path.Combine(destDir, name);
 			if (File.Exists(destination))
 			{
 				if (FilesAreByteIdentical(file, destination)) continue;
 				throw new InvalidDataException($"同一个逻辑选项的多个 Include 包含同名但内容不同的文件：{Path.GetFileName(file)}。");
 			}
-			if (preferHardLinks)
+			// A portable Mod's mutable settings must not alias the source file.
+			if (preferHardLinks && !name.Equals(ModSettingsFile.FileName, StringComparison.OrdinalIgnoreCase))
 			{
 				try
 				{
@@ -1359,8 +1368,27 @@ public sealed class ModLibraryImporter : IModLibraryImporter
 	{
 		foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
 		{
+			var name = Path.GetFileName(path);
+			if (readOnly && (name.Equals(ModSettingsFile.FileName, StringComparison.OrdinalIgnoreCase)
+				|| name.Equals(PendingLibraryImport.AttemptFileName, StringComparison.OrdinalIgnoreCase))) continue;
 			var attributes = File.GetAttributes(path);
 			File.SetAttributes(path, readOnly ? attributes | FileAttributes.ReadOnly : attributes & ~FileAttributes.ReadOnly);
 		}
 	}
+
+	private static IReadOnlyList<PatchGroupKey> ReadStoredPatchGroups(string directoryPath, CancellationToken cancellationToken)
+	{
+		var parser = new PatchFileNameParser();
+		var groups = new HashSet<PatchGroupKey>();
+		foreach (var path in ModNodePayloadLayout.EnumeratePayloadFiles(directoryPath))
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (parser.TryParse(Path.GetFileName(path), out var info)
+				&& info?.SidecarKind == PatchSidecarKind.Base)
+				groups.Add(new PatchGroupKey(info.ArchiveHex16, info.PatchIndex));
+		}
+		return groups.OrderBy(group => group.ArchiveHex16, StringComparer.OrdinalIgnoreCase)
+			.ThenBy(group => group.PatchIndex).ToArray();
+	}
+
 }

@@ -236,11 +236,7 @@ public static class SectionalPatchManifestFile
 			var info = new FileInfo(path);
 			if (!info.Exists || info.Length > MaximumBytes) return null;
 			var json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
-			var document = JsonSerializer.Deserialize<SectionalPatchManifestDocument>(json, JsonOptions);
-			if (document is null) return null;
-			if (!SectionalPatchManifest.ReadableSchemas.Contains(document.Schema, StringComparer.Ordinal))
-				return null;
-			return UpgradeLegacySourceNames(document, json);
+			return Parse(json);
 		}
 		catch (Exception exception) when (exception is IOException
 			or UnauthorizedAccessException
@@ -249,6 +245,38 @@ public static class SectionalPatchManifestFile
 		{
 			return null;
 		}
+	}
+
+	/// <summary>
+	/// 同步读清单：导入路径本身是同步的，重建清单时要拿旧文件里的用户输入（选项名等）。
+	/// 语义与 <see cref="TryReadAsync"/> 完全一致。
+	/// </summary>
+	public static SectionalPatchManifestDocument? TryRead(string payloadDirectory)
+	{
+		if (string.IsNullOrWhiteSpace(payloadDirectory)) return null;
+		var path = GetPath(payloadDirectory);
+		try
+		{
+			var info = new FileInfo(path);
+			if (!info.Exists || info.Length > MaximumBytes) return null;
+			return Parse(File.ReadAllText(path));
+		}
+		catch (Exception exception) when (exception is IOException
+			or UnauthorizedAccessException
+			or JsonException
+			or System.Security.SecurityException)
+		{
+			return null;
+		}
+	}
+
+	private static SectionalPatchManifestDocument? Parse(string json)
+	{
+		var document = JsonSerializer.Deserialize<SectionalPatchManifestDocument>(json, JsonOptions);
+		if (document is null) return null;
+		if (!SectionalPatchManifest.ReadableSchemas.Contains(document.Schema, StringComparer.Ordinal))
+			return null;
+		return UpgradeLegacySourceNames(document, json);
 	}
 
 	/// <param name="MatchedUnit">命中报告的 <c>unitPatch</c> 字段。</param>

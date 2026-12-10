@@ -81,9 +81,19 @@ public sealed class Bc7Encoder
 	/// <param name="mipCount">要保留的 mip 层数；HD2 出货只留 <c>mip0</c>，所以默认 1。</param>
 	public byte[] EncodeToBc7(byte[] sourceDds, bool srgb, int mipCount = 1)
 	{
+		ArgumentNullException.ThrowIfNull(sourceDds);
+		if (sourceDds.Length < 128 || !sourceDds.AsSpan(0, 4).SequenceEqual("DDS "u8))
+			throw new InvalidDataException("输入不是有效的 DDS 头。");
+
+		var width = BinaryPrimitives.ReadUInt32LittleEndian(sourceDds.AsSpan(16));
+		var height = BinaryPrimitives.ReadUInt32LittleEndian(sourceDds.AsSpan(12));
+		// DDS files can store partial BC7 blocks at mip 0, but D3D12 cannot create that texture.
+		var alignedWidth = checked((width + 3) & ~3u);
+		var alignedHeight = checked((height + 3) & ~3u);
 		var format = srgb ? "BC7_UNORM_SRGB" : "BC7_UNORM";
-		var output = Transcode(sourceDds, format, mipCount);
-		ValidateBc7Output(output, srgb);
+		var output = Transcode(sourceDds, format, mipCount,
+			width == alignedWidth && height == alignedHeight ? null : (alignedWidth, alignedHeight));
+		ValidateBc7Output(output, srgb, alignedWidth, alignedHeight);
 		return output;
 	}
 
@@ -95,6 +105,9 @@ public sealed class Bc7Encoder
 	/// </para>
 	/// </summary>
 	public byte[] Transcode(byte[] sourceDds, string formatName, int mipCount = 1)
+		=> Transcode(sourceDds, formatName, mipCount, null);
+
+	private byte[] Transcode(byte[] sourceDds, string formatName, int mipCount, (uint Width, uint Height)? resize)
 	{
 		ArgumentNullException.ThrowIfNull(sourceDds);
 		ArgumentException.ThrowIfNullOrWhiteSpace(formatName);
@@ -118,6 +131,13 @@ public sealed class Bc7Encoder
 				RedirectStandardError = false,
 				RedirectStandardInput = false,
 			};
+			if (resize is { } size)
+			{
+				startInfo.ArgumentList.Add("-w");
+				startInfo.ArgumentList.Add(size.Width.ToString(System.Globalization.CultureInfo.InvariantCulture));
+				startInfo.ArgumentList.Add("-h");
+				startInfo.ArgumentList.Add(size.Height.ToString(System.Globalization.CultureInfo.InvariantCulture));
+			}
 			foreach (var argument in new[] { "-nologo", "-y", "-f", formatName, "-m", mipCount.ToString(), "-o", workDirectory, inputPath })
 				startInfo.ArgumentList.Add(argument);
 
@@ -173,7 +193,7 @@ public sealed class Bc7Encoder
 	/// 产物必须是带 DX10 扩展头的 BC7。texconv 不认输入时会<b>原样复制</b>并把退出码置 0，
 	/// 所以只校验"文件存在"是不够的——那会让未编码的输入静默混进包里。
 	/// </summary>
-	private static void ValidateBc7Output(byte[] dds, bool srgb)
+	private static void ValidateBc7Output(byte[] dds, bool srgb, uint width, uint height)
 	{
 		if (dds.Length < Hd2TextureAsset.DdsHeaderSize)
 			throw new InvalidDataException($"texconv 产物只有 {dds.Length} 字节，不足一个 DDS 头。");
@@ -184,5 +204,11 @@ public sealed class Bc7Encoder
 		var actual = BinaryPrimitives.ReadUInt32LittleEndian(dds.AsSpan(128));
 		if (actual != expected)
 			throw new InvalidDataException($"texconv 产物 DXGI 格式是 {actual}，期望 {expected}。");
+
+		if (width == 0 || height == 0 || BinaryPrimitives.ReadUInt32LittleEndian(dds.AsSpan(16)) != width
+			|| BinaryPrimitives.ReadUInt32LittleEndian(dds.AsSpan(12)) != height)
+			throw new InvalidDataException($"texconv 未生成预期的 BC7 顶级尺寸 {width}×{height}。");
+		if (dds.Length - Hd2TextureAsset.DdsHeaderSize < Hd2TextureAsset.ExpectedMipSize((int)width, (int)height, actual))
+			throw new InvalidDataException("texconv 的 BC7 产物缺少顶级 mip 数据。");
 	}
 }

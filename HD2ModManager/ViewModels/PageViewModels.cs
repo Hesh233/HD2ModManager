@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
@@ -494,9 +495,11 @@ namespace HD2ModManager.ViewModels
         }
     }
 
-    public sealed class ProfilePageViewModel : PageViewModel
+    public sealed partial class ProfilePageViewModel : PageViewModel
     {
         private const string SelectionScope = "Profile";
+        private bool _isRunningProfileOperation;
+        private readonly BackgroundTaskService? _backgroundTasks;
         private readonly ProfileService _profiles;
         private readonly ModLibraryService _library;
         private readonly DerivedStateCoordinator _derivedState;
@@ -600,6 +603,7 @@ namespace HD2ModManager.ViewModels
         public RelayCommand CreateProfileCommand { get; }
         public RelayCommand RemoveSelectedProfileCommand { get; }
         public RelayCommand RenameProfileCommand { get; }
+        public RelayCommand SyncSkeletonPhysicsCommand { get; }
         public RelayCommand ActivateProfileCommand { get; }
         public RelayCommand DeactivateProfileCommand { get; }
         public RelayCommand RemoveModCommand { get; }
@@ -609,6 +613,12 @@ namespace HD2ModManager.ViewModels
         public RelayCommand ToggleSelectionCommand { get; }
 
         public ProfilePageViewModel(ProfileService profiles, ModLibraryService library, DerivedStateCoordinator derivedState, SelectionCoordinator? selection = null, BottomBarCoordinator? bottomBar = null)
+            : this(profiles, library, derivedState, selection, bottomBar, null)
+        {
+        }
+
+        public ProfilePageViewModel(ProfileService profiles, ModLibraryService library, DerivedStateCoordinator derivedState,
+            SelectionCoordinator? selection, BottomBarCoordinator? bottomBar, BackgroundTaskService? backgroundTasks)
         {
             Title = "配置页";
             _profiles = profiles;
@@ -616,6 +626,7 @@ namespace HD2ModManager.ViewModels
             _derivedState = derivedState;
             _selection = selection;
             _bottomBar = bottomBar;
+            _backgroundTasks = backgroundTasks;
             _list = new ModListStateController<ProfileModListState, ProfileListItemViewModel>(
                 state => state.Guid,
                 state => state.PresentationVersion,
@@ -624,23 +635,24 @@ namespace HD2ModManager.ViewModels
                 item => item.SelectionKey);
             _list.Committed += OnListProjectionCommitted;
             if (_selection != null) _selection.SelectionChanged += OnSelectionChanged;
-            _profiles.Changed += OnProfileChanged;
             _library.ModContentFactsChanged += OnLibraryContentFactsChanged;
             _library.SnapshotChanged += OnLibrarySnapshotChanged;
             _derivedState.SnapshotChanged += OnDerivedStateSnapshotChanged;
             CreateProfileCommand = new RelayCommand(async _ => await CreateProfileAsync());
             RemoveSelectedProfileCommand = new RelayCommand(async _ => await RemoveSelectedProfileAsync());
             RenameProfileCommand = new RelayCommand(async _ => await RenameProfileAsync());
-            ActivateProfileCommand = new RelayCommand(async _ => await ActivateProfileAsync());
+            SyncSkeletonPhysicsCommand = new RelayCommand(async _ => await SyncSelectedSkeletonPhysicsAsync(), _ => CanRunProfileOperation());
+            ActivateProfileCommand = new RelayCommand(async _ => await ApplySelectedProfileAsync(), _ => CanRunProfileOperation());
             DeactivateProfileCommand = new RelayCommand(async _ => await DeactivateProfileAsync());
             RemoveModCommand = new RelayCommand(async parameter => await RemoveModAsync(parameter));
             DeleteModFromLibraryCommand = new RelayCommand(async parameter => await DeleteModFromLibraryAsync(parameter));
             MoveUpCommand = new RelayCommand(async parameter => await MoveModAsync(parameter, -1));
             MoveDownCommand = new RelayCommand(async parameter => await MoveModAsync(parameter, 1));
             ToggleSelectionCommand = new RelayCommand(ToggleSelection);
+            _profiles.Changed += OnProfileChanged;
             PageActions.Add(new PageActionViewModel(PageActionKind.CreateProfile, "新建配置", CreateProfileCommand, tone: PageActionTone.Primary, order: 10));
             PageActions.Add(new PageActionViewModel(PageActionKind.SwitchProfile, "切换当前配置", new RelayCommand(_ => _bottomBar?.BeginSwitchProfile()), order: 12));
-            PageActions.Add(new PageActionViewModel(PageActionKind.ActivateProfile, "设为活动配置", ActivateProfileCommand, tone: PageActionTone.Primary, order: 15));
+            PageActions.Add(new PageActionViewModel(PageActionKind.ActivateProfile, "应用到游戏", ActivateProfileCommand, tone: PageActionTone.Primary, order: 15));
             PageActions.Add(new PageActionViewModel(PageActionKind.DeactivateProfile, "停用活动配置", DeactivateProfileCommand, order: 16));
             PageActions.Add(new PageActionViewModel(PageActionKind.RenameProfile, "重命名配置", new RelayCommand(_ => _bottomBar?.BeginRenameProfile()), order: 20));
             PageActions.Add(new PageActionViewModel(PageActionKind.RemoveProfile, "删除当前配置", RemoveSelectedProfileCommand, tone: PageActionTone.Danger, order: 30));
@@ -702,11 +714,62 @@ namespace HD2ModManager.ViewModels
             else { await _profiles.CreateNewAsync(); Refresh(); }
         }
 
-        private async Task ActivateProfileAsync()
+        private async Task ApplySelectedProfileAsync()
         {
-            await _profiles.ActivateSelectedAsync();
-            Refresh();
+            if (_disposed || _isRunningProfileOperation) return;
+            var selected = _profiles.SelectedProfile;
+            if (selected is null)
+            {
+                ShowApplyMessage("请先选中要应用到游戏的配置。");
+                return;
+            }
+            SetProfileOperationRunning(true);
+            try
+            {
+                LogService.Info($"应用到游戏：收到请求，配置=「{selected.Name}」，id={selected.Id.Value:D}，修订={selected.Revision}。");
+                if (!await _profiles.ActivateAsync(selected.Id))
+                {
+                    LogService.Warn($"应用到游戏：请求的配置已不存在，id={selected.Id.Value:D}。");
+                    ShowApplyMessage($"配置「{selected.Name}」已不存在，请重新选择。");
+                    return;
+                }
+
+                // Activation already queues deployment. Flush the same lane, not a second apply pipeline.
+                var waitForDeployment = _profiles.DeploymentWaiter;
+                if (waitForDeployment is null)
+                {
+                    LogService.Warn($"应用到游戏：部署结果不可用，id={selected.Id.Value:D}。");
+                    ShowApplyMessage("已设为活动配置，但无法确认部署结果。请查看部署任务或日志。");
+                    return;
+                }
+
+                var status = await waitForDeployment(CancellationToken.None);
+                var outcome = $"应用到游戏：部署结果，配置=「{selected.Name}」，请求 id={selected.Id.Value:D}，"
+                    + $"结果 id={status?.ProfileId?.Value.ToString("D") ?? "无"}，状态={status?.Stage.ToString() ?? "未知"}：{status?.Message}";
+                if (status is { Stage: ProfileDeploymentStage.Completed, ApplyResult: { Success: true } }
+                    && status.ProfileId == selected.Id)
+                    LogService.Info(outcome);
+                else
+                    LogService.Warn(outcome);
+                // ShellViewModel displays the coordinator's completed/failed/canceled status.
+                if (status is null || status.ProfileId != selected.Id || status.Stage is ProfileDeploymentStage.Idle)
+                    ShowApplyMessage($"未确认配置「{selected.Name}」已部署到游戏。请查看部署任务或日志。");
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                or InvalidDataException or InvalidOperationException or JsonException or OperationCanceledException)
+            {
+                LogService.Warn($"应用所选配置到游戏失败：{exception.Message}");
+                ShowApplyMessage($"未能完成应用：{exception.Message}");
+            }
+            finally
+            {
+                SetProfileOperationRunning(false);
+                Refresh();
+            }
         }
+
+        private static void ShowApplyMessage(string message) => HD2ModManager.Views.AppDialog.Show(
+            message, "应用到游戏", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
 
         private async Task DeactivateProfileAsync()
         {
@@ -990,7 +1053,10 @@ namespace HD2ModManager.ViewModels
         }
 
         private void OnProfileChanged(object? sender, EventArgs e)
-            => QueueProjectionRefresh(requiresRebuild: true, refreshThumbnails: true);
+        {
+            RaiseProfileOperationCanExecuteChanged();
+            QueueProjectionRefresh(requiresRebuild: true, refreshThumbnails: true);
+        }
 
         private void OnLibraryContentFactsChanged(object? sender, ModContentFactsChangedEventArgs e)
             => QueueProjectionRefresh(
@@ -1624,13 +1690,23 @@ namespace HD2ModManager.ViewModels
             }
         }
 
-        public bool EnableDualSkeletonAnimationVersion
+        public bool EnablePatchSkeletonConversion
         {
-            get => SettingsService.GetEnableDualSkeletonAnimationVersion();
+            get => SettingsService.GetEnablePatchSkeletonConversion();
             set
             {
-                SettingsService.SetEnableDualSkeletonAnimationVersion(value);
-                OnPropertyChanged(nameof(EnableDualSkeletonAnimationVersion));
+                SettingsService.SetEnablePatchSkeletonConversion(value);
+                OnPropertyChanged(nameof(EnablePatchSkeletonConversion));
+            }
+        }
+
+        public bool PatchSkeletonUniformRootScale
+        {
+            get => SettingsService.GetPatchSkeletonUniformRootScale();
+            set
+            {
+                SettingsService.SetPatchSkeletonUniformRootScale(value);
+                OnPropertyChanged(nameof(PatchSkeletonUniformRootScale));
             }
         }
 
@@ -1644,51 +1720,32 @@ namespace HD2ModManager.ViewModels
             }
         }
 
-        /// <summary>
-        /// 总开关「启用管理器内置 lua 类功能」。
-        ///
-        /// 关掉时管理器**永不占用 boot 入口**，所以两个下拉里的「独占」档都不可选——
-        /// 选项本身表达能力边界，而不是让用户选完再发现无效。
-        /// </summary>
-        public bool BuiltInLuaEnabled
+        /// <summary>设置页「倍率视界」开关：打开后，单骨架导入输入倍率时弹出模型大小对比窗口。</summary>
+        public bool EnableScaleVisionCompare
         {
-            get => SettingsService.GetBuiltInLuaEnabled();
+            get => SettingsService.GetEnableScaleVisionCompare();
             set
             {
-                SettingsService.SetBuiltInLuaEnabled(value);
-                OnPropertyChanged(nameof(BuiltInLuaEnabled));
-                // 选项集合变了，下拉要重建；当前值也可能被收敛过，一并刷新。
-                OnPropertyChanged(nameof(ArmorMappingModeOptions));
-                OnPropertyChanged(nameof(ArmorMappingMode));
-                OnPropertyChanged(nameof(ArmorMappingModeDescription));
-                OnPropertyChanged(nameof(ArmorMappingModeHotSwitchNote));
-                OnPropertyChanged(nameof(PhysicsModeOptions));
-                OnPropertyChanged(nameof(PhysicsMode));
-                OnPropertyChanged(nameof(PhysicsModeDescription));
-                OnPropertyChanged(nameof(BuiltInLuaNote));
+                SettingsService.SetEnableScaleVisionCompare(value);
+                OnPropertyChanged(nameof(EnableScaleVisionCompare));
             }
         }
 
-        /// <summary>总开关下面那句说明：讲清"关掉之后会发生什么"。</summary>
-        public string BuiltInLuaNote => BuiltInLuaEnabled
-            ? "管理器会占用游戏启动入口（boot）来投放内置 Lua 功能。这是所有内置功能的唯一入口。"
-            : "管理器不占用启动入口；内置 Lua 功能只能以外置补丁包形式存在，需要你手动加进 mod 库。";
-
-        /// <summary>设置页「映射模式」下拉框的选项（按总开关过滤）。</summary>
+        /// <summary>设置页「映射模式」仅提供外置与关闭。</summary>
         public IReadOnlyList<ArmorMappingModeOption> ArmorMappingModeOptions =>
-            ArmorMappingModes.AvailableFor(BuiltInLuaEnabled)
+            ArmorMappingModes.AvailableFor(false)
                 .Select(mode => new ArmorMappingModeOption(mode, mode.DisplayName(), mode.Description()))
                 .ToArray();
 
         /// <summary>
-        /// 护甲映射模式。兼容模式走运行时覆盖表、可热切换；真映射模式改写注册表数据，
-        /// 改动需要重启游戏才生效。
+        /// 护甲映射模式。外置兼容模式沿用 Wardrobe 运行时覆盖表、可热切换；关闭不投放运行时。
         /// </summary>
         public ArmorMappingMode ArmorMappingMode
         {
             get => SettingsService.GetArmorMappingMode();
             set
             {
+                value = ArmorMappingModes.Normalize((int)value, false);
                 var changed = value != SettingsService.GetArmorMappingMode();
                 if (SettingsService.SetArmorMappingMode(value))
                 {
@@ -1698,7 +1755,7 @@ namespace HD2ModManager.ViewModels
                     {
                         var refreshed = EnsureLuaPackageUpToDate(LuaAddonCatalog.Wardrobe());
                         if (changed) OpenLuaPackagesFolder();
-                        if (refreshed) NoteLuaPackageRefreshed([LuaAddonCatalog.Wardrobe()]);
+                        if (refreshed) NoteLuaPackageRefreshed([LuaAddonCatalog.Wardrobe().Title]);
                     }
                 }
                 OnPropertyChanged(nameof(ArmorMappingMode));
@@ -1721,36 +1778,30 @@ namespace HD2ModManager.ViewModels
             ? "该模式支持游戏运行中切换映射，不需要重启。"
             : "外观映射已关闭，护甲保持原版外观；改成其它档位不需要重启游戏。";
 
-        /// <summary>设置页「物理」下拉框的选项（按总开关过滤）。</summary>
+        /// <summary>设置页「物理」仅提供外置与关闭。</summary>
         public IReadOnlyList<PhysicsModeOption> PhysicsModeOptions =>
-            PhysicsModes.AvailableFor(BuiltInLuaEnabled)
+            PhysicsModes.AvailableFor(false)
                 .Select(mode => new PhysicsModeOption(mode, mode.DisplayName(), mode.Description()))
                 .ToArray();
 
         /// <summary>
-        /// 物理骨骼模式。选「外置 lua 入口兼容」并应用时，会把运行时导出成一个独立补丁包
-        /// 并打开所在文件夹，供用户手动加进 mod 库。
+        /// 物理骨骼模式。选择外置时只导出已验收的成套 R24 ZIP 并打开目录，供用户手动导入库。
+        /// 不投放旧单 Lua，也不自动部署游戏。
         /// </summary>
         public PhysicsMode PhysicsMode
         {
             get => SettingsService.GetPhysicsMode();
             set
             {
+                value = PhysicsModes.Normalize((int)value, false);
                 var changed = value != SettingsService.GetPhysicsMode();
-                if (SettingsService.SetPhysicsMode(value))
+                if (SettingsService.SetPhysicsMode(value) && value == PhysicsMode.ExternalLuaEntry)
                 {
-                    _profiles.RequestActiveProfileDeployment();
-                    // 每次切到外置都**重新对齐一次导出包**，而不是只在"模式变了"那一次。
-                    //
-                    // 为什么：切模式那条路径只覆盖"用户此刻正在切"。可绝大多数玩家一旦选了外置就
-                    // 一直停在这一档——管理器升级之后，他手里的 hd2physbone.lua 还是旧版本，
-                    // 而且没有任何地方会提示他（物理运行时的修复就这样永远到不了这些人）。
-                    if (value == PhysicsMode.ExternalLuaEntry)
-                    {
-                        var refreshed = EnsureLuaPackageUpToDate(LuaAddonCatalog.Physics());
-                        if (changed) OpenLuaPackagesFolder();
-                        if (refreshed) NoteLuaPackageRefreshed([LuaAddonCatalog.Physics()]);
-                    }
+                    // 沿用主动切换/已有外置模式刷新语义；只导出完整 R24，不自动部署。
+                    var refreshed = changed
+                        ? RevealPhysBonePackage()
+                        : EnsureFormalPhysicsPackageUpToDate();
+                    if (refreshed) NoteLuaPackageRefreshed(["物理运行时 R24"]);
                 }
                 OnPropertyChanged(nameof(PhysicsMode));
                 OnPropertyChanged(nameof(PhysicsModeDescription));
@@ -1765,16 +1816,36 @@ namespace HD2ModManager.ViewModels
         /// 路径固定落在管理器数据目录下，不跟随"默认导出路径"——那个是给转换产物用的，
         /// 混在一起会让用户分不清"哪个是要拖进 mod 库的"。
         /// </summary>
-        private static void RevealPhysBonePackage()
+        private bool RevealPhysBonePackage()
         {
-            RevealLuaPackage(LuaAddonCatalog.Physics());
+            return EnsureFormalPhysicsPackageUpToDate(revealFolder: true);
+        }
+
+        /// <summary>仅验证并复制成套 R24；失效或缺失时提示错误，绝不回退旧单 Lua。</summary>
+        private bool EnsureFormalPhysicsPackageUpToDate(bool revealFolder = false)
+        {
+            try
+            {
+                var root = SettingsService.GetLuaPackagesDirectory();
+                _ = FormalPhysicsCompanionPackage.GetPackagePath(AppContext.BaseDirectory);
+                var refreshed = FormalPhysicsCompanionPackage.EnsureExport(AppContext.BaseDirectory, root);
+                if (revealFolder) OpenFolder(FormalPhysicsCompanionPackage.GetExportDirectory(root));
+                return refreshed;
+            }
+            catch (Exception exception) when (exception is IOException
+                or UnauthorizedAccessException
+                or InvalidOperationException
+                or InvalidDataException)
+            {
+                // 导出/打开失败不影响设置保存，也不打开可能遗留的旧包目录。
+                LuaPackageUpdateHint = "R24 物理运行时配套缺失或无效，或导出失败：" + exception.Message;
+                return false;
+            }
         }
 
         /// <summary>
-        /// 把某个内置 Lua 功能导出成外置包并打开**根目录**。
-        ///
-        /// 两个功能落在同一个根目录下（各自一个子目录），所以不管用户先选哪个，
-        /// 打开的都是同一个地方——他装了几个加载器、需要哪份包，一眼就能看到。
+        /// 把外观映射运行时导出成外置包并打开根目录，沿用 Wardrobe 的现有布局。
+        /// 成套 R24 物理使用独立的验证/导出路径，不进入此单 Lua 分支。
         /// </summary>
         private static void RevealLuaPackage(LuaAddonPackageExport.Feature feature)
         {
@@ -1806,14 +1877,7 @@ namespace HD2ModManager.ViewModels
             {
                 var root = SettingsService.GetLuaPackagesDirectory();
                 var luaPath = Path.Combine(root, feature.Key, "lua版", feature.LuaFileName);
-                var folder = Path.Combine(root, feature.Key);
-                var layoutCurrent = feature.AddonId != LuaAddonCatalog.PhysicsAddonId
-                    || (File.Exists(Path.Combine(folder, "manifest.json"))
-                        && File.Exists(Path.Combine(folder, "9ba626afa44a3aa3.patch_0"))
-                        && File.Exists(Path.Combine(folder, "9ba626afa44a3aa3.patch_0.stream"))
-                        && File.Exists(Path.Combine(folder, "9ba626afa44a3aa3.patch_0.gpu_resources"))
-                        && !Directory.Exists(Path.Combine(folder, "patch版")));
-                if (layoutCurrent && File.Exists(luaPath)
+                if (File.Exists(luaPath)
                     && string.Equals(File.ReadAllText(luaPath), feature.Source, StringComparison.Ordinal))
                 {
                     return false;
@@ -1830,7 +1894,7 @@ namespace HD2ModManager.ViewModels
             }
         }
 
-        /// <summary>打开外置包根目录（两个功能共用同一个根）。</summary>
+        /// <summary>打开外观映射外置包根目录。</summary>
         private static void OpenLuaPackagesFolder()
         {
             try
@@ -1848,12 +1912,12 @@ namespace HD2ModManager.ViewModels
         }
 
         /// <summary>记一次"外置包刚刷新过"，并提示用户把它重新装进 mod 库。</summary>
-        private void NoteLuaPackageRefreshed(IReadOnlyList<LuaAddonPackageExport.Feature> features)
+        private void NoteLuaPackageRefreshed(IReadOnlyList<string> titles)
         {
-            if (features.Count == 0) return;
+            if (titles.Count == 0) return;
             LuaPackageUpdateHint =
-                "外置包已更新到当前版本（" + string.Join("、", features.Select(feature => feature.Title))
-                + "）：请把它们重新拖进 mod 库替换旧的那一份，否则游戏里跑的还是旧脚本。";
+                "外置包已更新到当前版本（" + string.Join("、", titles)
+                + "）：请把它们重新拖进 mod 库替换旧包，否则游戏里运行的仍是旧版本。";
         }
 
         private string _luaPackageUpdateHint = string.Empty;
@@ -1884,25 +1948,26 @@ namespace HD2ModManager.ViewModels
         /// </summary>
         private void RefreshLuaPackagesOnStartup()
         {
-            var refreshed = new List<LuaAddonPackageExport.Feature>();
-            if (SettingsService.GetPhysicsMode() == PhysicsMode.ExternalLuaEntry)
-            {
-                var feature = LuaAddonCatalog.Physics();
-                if (EnsureLuaPackageUpToDate(feature)) refreshed.Add(feature);
-            }
-
+            var refreshed = new List<string>();
             if (SettingsService.GetArmorMappingMode() == ArmorMappingMode.ExternalLuaEntry)
             {
                 var feature = LuaAddonCatalog.Wardrobe();
-                if (EnsureLuaPackageUpToDate(feature)) refreshed.Add(feature);
+                if (EnsureLuaPackageUpToDate(feature)) refreshed.Add(feature.Title);
             }
-
             NoteLuaPackageRefreshed(refreshed);
+
+            // 最后检查 R24，失效提示不会被映射包的更新提示覆盖。
+            if (SettingsService.GetPhysicsMode() == PhysicsMode.ExternalLuaEntry
+                && EnsureFormalPhysicsPackageUpToDate())
+            {
+                refreshed.Add("物理运行时 R24");
+                NoteLuaPackageRefreshed(refreshed);
+            }
         }
 
         /// <summary>
-        /// 关闭独占模式时把运行时脚本导出到「默认导出路径\wardrobe-lua」并打开该文件夹，
-        /// 让用户可以直接把它丢给第三方加载器。导出失败不影响设置本身已保存。
+        /// 把外观映射运行时导出到固定 LuaPackages 根目录，交给用户手动导入外置加载器。
+        /// 导出失败不影响设置本身已保存。
         /// </summary>
         private static void RevealRuntimeScriptForExternalLoader()
         {
@@ -2058,6 +2123,13 @@ namespace HD2ModManager.ViewModels
         public RelayCommand BuildAssetIndexCommand { get; }
         /// <summary>兜底：调用 Steam 校验游戏文件完整性，完成后重置真映射的原始备份基准。</summary>
         public RelayCommand VerifyWithSteamCommand { get; }
+        /// <summary>导出 zip 文件夹：配置页里每个 Mod 实际会部署的 patch 各打一个 zip。</summary>
+        public RelayCommand ExportProfileZipsCommand { get; }
+        private bool _isExportingProfileZips;
+        public bool IsExportingProfileZips { get => _isExportingProfileZips; private set => SetField(ref _isExportingProfileZips, value); }
+        // 同上：规则写在按钮旁那行说明里，这里只放运行状态。
+        private string _profileZipExportHint = string.Empty;
+        public string ProfileZipExportHint { get => _profileZipExportHint; private set => SetField(ref _profileZipExportHint, value); }
         private bool _isLoadingGameDataIndex;
         public bool IsLoadingGameDataIndex { get => _isLoadingGameDataIndex; private set => SetField(ref _isLoadingGameDataIndex, value); }
 
@@ -2102,6 +2174,8 @@ namespace HD2ModManager.ViewModels
             BuildAssetIndexCommand = new RelayCommand(_ => _ = BuildAssetIndexAsync(), _ => !IsBuildingAssetIndex);
             // 不设 canExecute：按钮永远可点，缺什么由 VerifyWithSteamAsync 当场说清（见那里的注释）。
             VerifyWithSteamCommand = new RelayCommand(_ => _ = VerifyWithSteamAsync());
+            // 处理中禁用（锁定）：两个按钮都会写盘/占 IO，同时点两次没有意义。
+            ExportProfileZipsCommand = new RelayCommand(_ => _ = ExportProfileZipsAsync(), _ => !IsExportingProfileZips);
 
             // 早就是外置模式的用户永远不会再点那个下拉，唯一的刷新机会就是这里。
             RefreshLuaPackagesOnStartup();
@@ -2170,6 +2244,85 @@ namespace HD2ModManager.ViewModels
             {
                 IsVerifyingWithSteam = false;
             }
+        }
+
+        /// <summary>
+        /// 导出 zip 文件夹：配置页（活动配置）里每个 Mod 各一个 zip。
+        /// <para>
+        /// 内容是该 Mod <b>实际会部署</b>的那份 patch（覆盖层已生效、sidecar 齐全）与配图；
+        /// zip 名用配置页里的名字。输出固定到管理器目录下的 <c>zip-output</c>，同名包每次刷新，同批撞名才加 (2)。
+        /// </para>
+        /// </summary>
+        private async Task ExportProfileZipsAsync()
+        {
+            if (IsExportingProfileZips)
+            {
+                ProfileZipExportHint = "处理中：导出正在进行，完成前不会再开第二遍。";
+                return;
+            }
+
+            IsExportingProfileZips = true;
+            ExportProfileZipsCommand.RaiseCanExecuteChanged();
+            var output = Path.Combine(_paths.AppRootDirectory, "zip-output");
+            var task = _backgroundTasks?.Enqueue(
+                BackgroundTaskKind.Other,
+                "导出配置 patch 压缩包",
+                output,
+                origin: "设置与资产",
+                userVisibleReason: "用户手动把配置页里每个 Mod 实际会部署的 patch 打包成 zip，便于分享或存档。",
+                suggestedAction: "完成后在 zip-output 目录里取包；跳过的 Mod 会在提示里列出原因。",
+                retry: ExportProfileZipsAsync,
+                presentation: BackgroundTaskPresentation.Foreground);
+            ProfileZipExportHint = "处理中：正在读取活动配置…";
+            try
+            {
+                task?.MarkRunning("正在读取活动配置");
+                var result = await ProfilePatchZipExportService
+                    .RunAsync(_library, _profiles, _paths, output, stage => OnUiThread(() =>
+                    {
+                        ProfileZipExportHint = $"处理中：{stage}…";
+                        task?.UpdateStage(stage);
+                    }), fraction => OnUiThread(() => task?.UpdateProgress(fraction)), CancellationToken.None)
+                    .ConfigureAwait(true);
+                task?.SetOutputArtifacts(result.Directory, null);
+                task?.MarkCompleted();
+                var skipped = result.Skipped.Count == 0
+                    ? string.Empty
+                    : $"；{result.Skipped.Count} 个 Mod 没有可部署 patch 被跳过：{string.Join("；", result.Skipped)}";
+                ProfileZipExportHint = $"导出完成：{result.Zips.Count} 个 zip、{result.FileCount} 个文件 → {result.Directory}{skipped}";
+            }
+            catch (OperationCanceledException)
+            {
+                ProfileZipExportHint = "导出已取消；已写出的 zip 保留在 zip-output 里。";
+                task?.MarkCanceled();
+            }
+            catch (Exception exception) when (exception is InvalidOperationException
+                or IOException
+                or UnauthorizedAccessException
+                or InvalidDataException
+                or System.ComponentModel.Win32Exception
+                or JsonException)
+            {
+                ProfileZipExportHint = $"导出失败：{exception.Message}";
+                task?.MarkFailed(exception.Message);
+            }
+            finally
+            {
+                IsExportingProfileZips = false;
+                ExportProfileZipsCommand.RaiseCanExecuteChanged();
+            }
+        }
+
+        /// <summary>后台阶段的回调送回 UI 线程：提示文本与消息中心都是绑定属性。</summary>
+        private static void OnUiThread(Action action)
+        {
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is null || dispatcher.CheckAccess())
+            {
+                action();
+                return;
+            }
+            dispatcher.BeginInvoke(action);
         }
 
         SteamVerifyBottomBarViewModel? _steamVerifyBar;
@@ -2245,6 +2398,7 @@ namespace HD2ModManager.ViewModels
         {
             OnPropertyChanged(nameof(Language));
             OnPropertyChanged(nameof(AutoImportToActiveProfile));
+            OnPropertyChanged(nameof(EnableScaleVisionCompare));
             OnPropertyChanged(nameof(AutoUpdateAssetMetadata));
             OnPropertyChanged(nameof(AssetMetadataCheckIntervalHours));
             OnPropertyChanged(nameof(AssetMetadataLastCheckText));

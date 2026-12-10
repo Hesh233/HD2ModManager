@@ -86,11 +86,18 @@ public sealed class JsonProfileStore
 
 	// Strict read-only counterpart for headless inspection. Unlike TryLoadAsync it
 	// never migrates, repairs, backs up, or creates profile files.
-	public async ValueTask<(IReadOnlyList<Profile> Profiles, ProfileId? ActiveProfileId)> TryLoadReadOnlyAsync(CancellationToken cancellationToken = default)
-	{
-		if (!File.Exists(_paths.ProfilesPath)) return (Array.Empty<Profile>(), null);
+	public ValueTask<(IReadOnlyList<Profile> Profiles, ProfileId? ActiveProfileId)> TryLoadReadOnlyAsync(CancellationToken cancellationToken = default)
+		=> ReadFileAsync(_paths.ProfilesPath, cancellationToken);
 
-		var json = await File.ReadAllTextAsync(_paths.ProfilesPath, cancellationToken).ConfigureAwait(false);
+	internal ValueTask<(IReadOnlyList<Profile> Profiles, ProfileId? ActiveProfileId)> LoadForImportRecoveryAsync(CancellationToken cancellationToken)
+		=> ReadFileAsync(!File.Exists(_paths.ProfilesPath) && !File.Exists(_paths.LegacyProfileMigrationMarkerPath)
+			? _paths.LegacyProfilesPath : _paths.ProfilesPath, cancellationToken);
+
+	private static async ValueTask<(IReadOnlyList<Profile> Profiles, ProfileId? ActiveProfileId)> ReadFileAsync(string path, CancellationToken cancellationToken)
+	{
+		if (!File.Exists(path)) return (Array.Empty<Profile>(), null);
+
+		var json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
 		if (TryDeserializeCurrent(json, out var snapshot))
 			return (snapshot.Profiles ?? Array.Empty<Profile>(), snapshot.ActiveProfileId);
 		if (TryDeserializeLegacyList(json, out var legacyProfiles))

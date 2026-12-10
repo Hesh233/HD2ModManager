@@ -79,36 +79,198 @@ $helper = Join-Path $PSScriptRoot 'ManagerPackageSupport.dll'
 $helperFiles = @('ManagerPackageSupport.dll','ManagerPackageSupport.deps.json','ManagerPackageSupport.runtimeconfig.json')
 if ($Mode -eq 'Full') {
     $artifacts = @($manifest.productionArtifacts)
-    if ($artifacts.Count -ne 1 -or $artifacts[0].kind -ne 'physics-runtime' -or $artifacts[0].path -ne '运行时配套/物理运行时.zip' -or $artifacts[0].addonId -ne 'mods/hd2modmanager/physbone' -or $artifacts[0].modGuid -ne '7c1e2b90-5f3a-4d68-9a11-2b7c4e5f6a01') { throw 'Full manifest must contain the production physics artifact definition.' }
+    if ($artifacts.Count -ne 1 -or $artifacts[0].kind -notin @('physics-runtime','accepted-r10-physics-runtime','accepted-r15-physics-runtime','accepted-r24-physics-runtime','managed-r27-physics-runtime') -or $artifacts[0].path -ne '运行时配套/物理运行时.zip' -or $artifacts[0].addonId -ne 'mods/hd2modmanager/physbone' -or ($artifacts[0].kind -notin @('accepted-r15-physics-runtime','accepted-r24-physics-runtime','managed-r27-physics-runtime') -and $artifacts[0].modGuid -ne '7c1e2b90-5f3a-4d68-9a11-2b7c4e5f6a01')) { throw 'Full manifest must contain exactly one production physics artifact definition.' }
     if (-not $seen.Add($artifacts[0].path)) { throw 'Duplicate production artifact path.' }
-    foreach ($file in $helperFiles) {
-        $helperInfo = Get-Item -LiteralPath (Join-Path $PSScriptRoot $file)
-        if ($helperInfo.PSIsContainer -or ($helperInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Invalid packaging helper: $file" }
-    }
-    if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw 'dotnet is required to export installed production physics.' }
-    $physicsJson = & dotnet $helper physics-check $root
-    if ($LASTEXITCODE -ne 0) { throw 'Installed production physics validation failed.' }
-    $physics = $physicsJson | ConvertFrom-Json
-    if ($physics.runtimeVersion -ne $manifest.physicsRuntimeVersion -or $physics.compatVersion -ne $manifest.physicsCompatVersion) {
-        throw 'Installed physics version differs from packaging metadata; synchronize the exact Core/manifest pair.'
-    }
-    Write-Host ($physicsJson -join [Environment]::NewLine)
     $installedBuild = Get-Content -LiteralPath (Join-Path $root 'anim_batch_mod/build-info.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($installedBuild.skeletonRepairPhysicsRuntimeVersion -and
-        ($physics.runtimeVersion -ne $installedBuild.skeletonRepairPhysicsRuntimeVersion -or
-         $physics.compatVersion -ne $installedBuild.skeletonRepairPhysicsCompatVersion)) {
-        throw 'Skeleton repair build requires its explicit A21 physics source binding; legacy/default physics cannot be relabeled as repair 1.01.'
+    if ($installedBuild.physicsSourceSelection -eq 'managed-r27-physics-runtime' -and $artifacts[0].kind -ne $installedBuild.physicsSourceSelection) {
+        throw 'Stale Full packaging manifest: this installation requires the managed R27 companion.'
+    }
+    if ($artifacts[0].kind -eq 'managed-r27-physics-runtime') {
+        $artifact = $artifacts[0]
+        if ($artifact.runtimeVersion -ne '2.3.27-release.noscan.1' -or $manifest.physicsRuntimeVersion -ne $artifact.runtimeVersion -or
+            $artifact.sourcePath -ne '运行时配套/r27-noscan-runtime.zip' -or $artifact.releaseManifestPath -ne '运行时配套/r27-noscan-release.json' -or
+            -not $seen.Contains($artifact.releaseManifestPath)) { throw 'Wrong R27 deployment artifact identity or release allowlist.' }
+        foreach ($field in @('sourcePath','releaseManifestPath')) {
+            $resolved = [IO.Path]::GetFullPath((Join-Path $root ([string]$artifact.$field)))
+            if (-not $resolved.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) { throw "R27 artifact outside installation: $field" }
+            $info = Get-Item -LiteralPath $resolved
+            if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked R27 artifact refused: $field" }
+            $parent = $info.Directory
+            while ($parent.FullName.Length -gt $root.Length) {
+                if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked R27 artifact directory: $field" }
+                $parent = $parent.Parent
+            }
+            $artifact | Add-Member -NotePropertyName ($field+'Resolved') -NotePropertyValue $resolved -Force
+        }
+        $gate = & (Join-Path $root 'anim_batch_mod/runtime/python.exe') -B -X utf8 (Join-Path $PSScriptRoot 'verify_r27_artifact.py') --zip $artifact.sourcePathResolved --release $artifact.releaseManifestPathResolved --core (Join-Path $root 'HD2ModCore.dll')
+        if ($LASTEXITCODE -ne 0) { throw 'Managed R27 artifact/Core protocol gate failed.' }
+        $r27Proof = ($gate -join [Environment]::NewLine) | ConvertFrom-Json
+        if ($r27Proof.status -ne 'PASS' -or $r27Proof.zipSha256 -ne $artifact.sha256 -or
+            $r27Proof.releaseSha256 -ne $artifact.releaseManifestSha256 -or $r27Proof.guid -ne $artifact.modGuid) {
+            throw 'R27 formal artifact and release pins do not match.'
+        }
+        if ($installedBuild.physicsSourceSelection -ne $artifact.kind -or $installedBuild.managedChefPhysicsCompanion.deploymentProtocol -ne $r27Proof.deploymentProtocol -or
+            $installedBuild.managedChefPhysicsCompanion.zipSha256 -ne $r27Proof.zipSha256 -or $installedBuild.managedChefPhysicsCompanion.releaseSha256 -ne $r27Proof.releaseSha256) {
+            throw 'R27 build-info protocol or release pins do not match.'
+        }
+        Write-Host ('Managed R27 Chef companion: '+$artifact.runtimeVersion+'; SHA256 '+$r27Proof.zipSha256)
+    } elseif ($artifacts[0].kind -eq 'accepted-r24-physics-runtime') {
+        $artifact = $artifacts[0]
+        if ($managerVersion -ne '1.5.17' -or $manifest.skeletonRepairVersion -ne '1.01' -or
+            $manifest.physicsRuntimeVersion -ne $artifact.runtimeVersion -or $manifest.physicsCompatVersion -ne $artifact.compatVersion -or
+            $artifact.runtimeVersion -ne '2.3.22-release' -or $artifact.vrdVersion -ne '2.3.21-test.r18-config-split' -or
+            $artifact.routerVersion -ne '1.7.4-release' -or $artifact.compatVersion -ne '1.3.13-test.r9-cohort' -or
+            $artifact.modGuid -ne '22a21b12-5746-56e0-9e7b-970a1e48093e' -or
+            $artifact.producer -ne 'User-accepted R24 Chef formal companion' -or
+            $artifact.sha256 -ne '8071426573fc6bf3bf562ce274f595bef45503d97811f401915e3cf345328820' -or
+            $artifact.sourcePath -ne '运行时配套/物理运行时.zip' -or
+            $artifact.formalReleasePath -ne '运行时配套/formal-physics-release.json' -or
+            $artifact.releaseManifestPath -ne '运行时配套/r24-release-manifest.json') {
+            throw 'R24 accepted companion identity/versions are stale; generic Core semantics must not be promoted.'
+        }
+        foreach ($field in @('sourcePath','formalReleasePath','releaseManifestPath')) {
+            $relative = [string]$artifact.$field
+            if ([string]::IsNullOrWhiteSpace($relative) -or [IO.Path]::IsPathRooted($relative) -or $relative -match '(^|[/\\])\.\.?([/\\]|$)') { throw "Unsafe R24 artifact path: $field" }
+            $resolved = [IO.Path]::GetFullPath((Join-Path $root $relative))
+            if (-not $resolved.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) { throw "R24 artifact outside installation: $field" }
+            $info = Get-Item -LiteralPath $resolved
+            if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked R24 artifact refused: $field" }
+            $parent = $info.Directory
+            while ($parent.FullName.Length -gt $root.Length) {
+                if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked R24 artifact directory: $field" }
+                $parent = $parent.Parent
+            }
+            $artifact | Add-Member -NotePropertyName ($field+'Resolved') -NotePropertyValue $resolved -Force
+        }
+        foreach ($field in @('formalReleasePath','releaseManifestPath')) {
+            if (-not $seen.Contains([string]$artifact.$field)) { throw "R24 acceptance metadata must be allowlisted in Full: $field" }
+        }
+        if ((Get-LiteralSha256 $artifact.sourcePathResolved) -ne $artifact.sha256 -or
+            (Get-LiteralSha256 $artifact.formalReleasePathResolved) -ne $artifact.formalReleaseSha256 -or
+            (Get-LiteralSha256 $artifact.releaseManifestPathResolved) -ne $artifact.releaseManifestSha256) { throw 'R24 formal artifact SHA mismatch; resynchronize correct metadata to pin its actual hashes.' }
+        $r24Release = Get-Content -LiteralPath $artifact.formalReleasePathResolved -Raw -Encoding UTF8 | ConvertFrom-Json
+        $r24Python = Join-Path $root 'anim_batch_mod/runtime/python.exe'
+        $r24Gate = & $r24Python -B -X utf8 (Join-Path $PSScriptRoot 'verify_r24_artifact.py') --zip $artifact.sourcePathResolved --release $artifact.formalReleasePathResolved --manifest $artifact.releaseManifestPathResolved --build-info (Join-Path $root 'anim_batch_mod/build-info.json')
+        if ($LASTEXITCODE -ne 0) { throw 'R24 exact accepted Lua/config/CRC/TOC artifact gate failed.' }
+        $r24Proof = ($r24Gate -join [Environment]::NewLine) | ConvertFrom-Json
+        if ($r24Proof.status -ne 'PASS' -or $r24Proof.resources -ne 8 -or $r24Proof.nestedEntries -ne 4 -or
+            $r24Proof.sha256 -ne $artifact.sha256 -or $r24Proof.nodeGuid -ne $artifact.modGuid -or
+            $r24Proof.formalReleaseSha256 -ne $artifact.formalReleaseSha256 -or
+            $r24Proof.releaseManifestSha256 -ne $artifact.releaseManifestSha256 -or $r24Proof.buildInfoAligned -ne $true) { throw 'R24 artifact gate returned incomplete proof.' }
+        Write-Host ('User-accepted R24 Chef companion: '+$artifact.runtimeVersion+'; 8 exact archived resources; SHA256 '+$artifact.sha256)
+    } elseif ($artifacts[0].kind -eq 'accepted-r15-physics-runtime') {
+        $artifact = $artifacts[0]
+        if ($manifest.physicsRuntimeVersion -ne $artifact.runtimeVersion -or $manifest.physicsCompatVersion -ne $artifact.compatVersion -or
+            $artifact.runtimeVersion -ne '2.3.21-test.r15-r2-demand-bind' -or $artifact.vrdVersion -ne '2.3.21-test.r15-r2-vrd-control' -or
+            $artifact.routerVersion -ne '1.7.1-test.r15-r2-torso-armory-sync' -or $artifact.compatVersion -ne '1.3.13-test.r9-cohort') {
+            throw 'R15 accepted companion versions are stale.'
+        }
+        foreach ($field in @('sourcePath','formalReleasePath','releaseManifestPath')) {
+            $relative = [string]$artifact.$field
+            if ([string]::IsNullOrWhiteSpace($relative) -or [IO.Path]::IsPathRooted($relative) -or $relative -match '(^|[/\\])\.\.?([/\\]|$)') { throw "Unsafe R15 artifact path: $field" }
+            $resolved = [IO.Path]::GetFullPath((Join-Path $root $relative))
+            if (-not $resolved.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) { throw "R15 artifact outside installation: $field" }
+            $info = Get-Item -LiteralPath $resolved
+            if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked R15 artifact refused: $field" }
+            $parent = $info.Directory
+            while ($parent.FullName.Length -gt $root.Length) {
+                if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked R15 artifact directory: $field" }
+                $parent = $parent.Parent
+            }
+            $artifact | Add-Member -NotePropertyName ($field+'Resolved') -NotePropertyValue $resolved -Force
+        }
+        if ((Get-LiteralSha256 $artifact.sourcePathResolved) -ne $artifact.sha256 -or
+            (Get-LiteralSha256 $artifact.formalReleasePathResolved) -ne $artifact.formalReleaseSha256 -or
+            (Get-LiteralSha256 $artifact.releaseManifestPathResolved) -ne $artifact.releaseManifestSha256) { throw 'R15 formal artifact SHA mismatch.' }
+        $r15Release = Get-Content -LiteralPath $artifact.formalReleasePathResolved -Raw -Encoding UTF8 | ConvertFrom-Json
+        $r15Manifest = Get-Content -LiteralPath $artifact.releaseManifestPathResolved -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($r15Release.status -ne 'USER_ACCEPTED_R15_CHEF' -or $r15Manifest.status -ne 'USER_ACCEPTED_R15_CHEF' -or
+            $r15Release.nodeGuid -ne $artifact.modGuid -or $r15Manifest.formalReleaseSha256 -ne $artifact.formalReleaseSha256) { throw 'R15 user acceptance/provenance mismatch.' }
+        $r15Python = Join-Path $root 'anim_batch_mod/runtime/python.exe'
+        $r15Gate = & $r15Python -B -X utf8 (Join-Path $PSScriptRoot 'verify_r15_artifact.py') --zip $artifact.sourcePathResolved --release $artifact.formalReleasePathResolved --manifest $artifact.releaseManifestPathResolved
+        if ($LASTEXITCODE -ne 0) { throw 'R15 exact Lua/profile/TOC artifact gate failed.' }
+        $r15Proof = ($r15Gate -join [Environment]::NewLine) | ConvertFrom-Json
+        if ($r15Proof.status -ne 'PASS' -or $r15Proof.resources -ne 3 -or $r15Proof.sha256 -ne $artifact.sha256) { throw 'R15 artifact gate returned incomplete proof.' }
+        Write-Host ('User-accepted R15-R2 Chef companion: '+$artifact.runtimeVersion+'; 3 exact resources; SHA256 '+$artifact.sha256)
+    } elseif ($artifacts[0].kind -eq 'accepted-r10-physics-runtime') {
+        $artifact = $artifacts[0]
+        $artifactRuntimeBase = ([string]$artifact.runtimeVersion -split '[-+]',2)[0]
+        $artifactCompatBase = ([string]$artifact.compatVersion -split '[-+]',2)[0]
+        if ($artifact.runtimeVersion -ne $manifest.physicsRuntimeVersion -or
+            $artifact.compatVersion -ne $manifest.physicsCompatVersion -or
+            ([string]$manifest.skeletonRepairPhysicsRuntimeVersion -split '[-+]',2)[0] -ne $artifactRuntimeBase -or
+            ([string]$manifest.skeletonRepairPhysicsCompatVersion -split '[-+]',2)[0] -ne $artifactCompatBase -or
+            ([string]$installedBuild.skeletonRepairPhysicsRuntimeVersion -split '[-+]',2)[0] -ne $artifactRuntimeBase -or
+            ([string]$installedBuild.skeletonRepairPhysicsCompatVersion -split '[-+]',2)[0] -ne $artifactCompatBase -or
+            $artifact.runtimeVersion -ne '2.3.21-test.r10-route-rollback' -or
+            $artifact.compatVersion -ne '1.3.13-test.r9-cohort') {
+            throw 'Accepted R10 companion versions do not match the pinned release and skeleton-repair base-version binding.'
+        }
+        $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $root '..\..\..'))
+        $repositoryPrefix = $repositoryRoot.TrimEnd('\') + '\'
+        foreach ($field in @('sourcePath','formalReleasePath','releaseManifestPath')) {
+            $relative = [string]$artifact.$field
+            if ([string]::IsNullOrWhiteSpace($relative) -or [IO.Path]::IsPathRooted($relative)) { throw "R10 artifact path must be relative: $field" }
+            $resolved = [IO.Path]::GetFullPath((Join-Path $root $relative))
+            if (-not $resolved.StartsWith($repositoryPrefix,[StringComparison]::OrdinalIgnoreCase)) { throw "R10 artifact path escapes the manager repository: $field" }
+            $info = Get-Item -LiteralPath $resolved
+            if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Invalid R10 artifact input: $field" }
+            $parent = $info.Directory
+            while ($parent.FullName.Length -gt $repositoryRoot.Length) {
+                if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked R10 artifact directory: $field" }
+                $parent = $parent.Parent
+            }
+            $artifact | Add-Member -NotePropertyName ($field + 'Resolved') -NotePropertyValue $resolved -Force
+        }
+        $formalRelease = Get-Content -LiteralPath $artifact.formalReleasePathResolved -Raw -Encoding UTF8 | ConvertFrom-Json
+        $releaseManifest = Get-Content -LiteralPath $artifact.releaseManifestPathResolved -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ((Get-LiteralSha256 $artifact.formalReleasePathResolved) -ne $artifact.formalReleaseSha256 -or
+            (Get-LiteralSha256 $artifact.releaseManifestPathResolved) -ne $artifact.releaseManifestSha256 -or
+            $formalRelease.status -ne 'USER_ACCEPTED_SKELETON_VRD_PHYSICS_SYNC_WITH_OPEN_TODOS' -or
+            $formalRelease.physicsVersion -ne $artifact.runtimeVersion -or
+            $formalRelease.compatVersion -ne $artifact.compatVersion -or
+            $releaseManifest.status -ne 'USER_ACCEPTED_SKELETON_VRD_PHYSICS_SYNC_WITH_OPEN_TODOS' -or
+            $releaseManifest.physicsVersion -ne $artifact.runtimeVersion -or
+            $releaseManifest.compatVersion -ne $artifact.compatVersion -or
+            $releaseManifest.formalReleaseSha256 -ne $artifact.formalReleaseSha256) {
+            throw 'R10 acceptance/release manifests do not match the pinned formal companion.'
+        }
+        $releaseZip = @($formalRelease.packages | Where-Object { $_.sha256 -eq $artifact.sha256 -and [IO.Path]::GetFullPath($_.path) -eq $artifact.sourcePathResolved })
+        if ($releaseZip.Count -ne 1 -or (Get-LiteralSha256 $artifact.sourcePathResolved) -ne $artifact.sha256) {
+            throw 'Pinned R10 formal ZIP does not match its accepted release record.'
+        }
+        Write-Host ("Accepted R10 physics companion: {0} / {1}; SHA256 {2}" -f $artifact.runtimeVersion,$artifact.compatVersion,$artifact.sha256)
+    } else {
+        foreach ($file in $helperFiles) {
+            $helperInfo = Get-Item -LiteralPath (Join-Path $PSScriptRoot $file)
+            if ($helperInfo.PSIsContainer -or ($helperInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Invalid packaging helper: $file" }
+        }
+        if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw 'dotnet is required to export installed production physics.' }
+        $physicsJson = & dotnet $helper physics-check $root
+        if ($LASTEXITCODE -ne 0) { throw 'Installed production physics validation failed.' }
+        $physics = $physicsJson | ConvertFrom-Json
+        if ($physics.runtimeVersion -ne $manifest.physicsRuntimeVersion -or $physics.compatVersion -ne $manifest.physicsCompatVersion) {
+            throw 'Installed physics version differs from packaging metadata; synchronize the exact Core/manifest pair.'
+        }
+        Write-Host ($physicsJson -join [Environment]::NewLine)
+        if ($installedBuild.skeletonRepairPhysicsRuntimeVersion -and
+            ($physics.runtimeVersion -ne $installedBuild.skeletonRepairPhysicsRuntimeVersion -or
+             $physics.compatVersion -ne $installedBuild.skeletonRepairPhysicsCompatVersion)) {
+            throw 'Skeleton repair build requires its explicit physics source binding; legacy/default physics cannot be relabeled as repair 1.01.'
+        }
     }
     if ($manifest.skeletonRepairVersion -and $installedBuild.skeletonRepairVersion -ne $manifest.skeletonRepairVersion) {
         throw 'Skeleton repair version differs from packaging metadata.'
     }
     if ($seen.Contains('anim_batch_mod/runtime_companions.py')) {
-        $b3Check = & dotnet $helper companion-check $root
-        if ($LASTEXITCODE -ne 0) { throw 'Installed Core/Python production B3 validation failed.' }
-        $b3Capabilities = ($b3Check -join [Environment]::NewLine) | ConvertFrom-Json
-        if ($b3Capabilities.status -ne 'ready') { throw 'Production B3 generator is not ready.' }
-        if ($manifest.runtimeCompanionVersion -ne $b3Capabilities.runtimeVersion -or $manifest.attachmentRepairPolicyVersion -ne $b3Capabilities.runtimeVersion) { throw 'Packaging manifest runtime/profile versions are stale.' }
-        Write-Host 'Production B3 1.0.19 / repair profile + skeleton/config hashes / FP Source 1.0.1 generator validated; per-model ZIPs are created on export.'
+        # 2026-11-26：双骨架 / B3 配套包（NativeRuntimeCompanionPackageExport）已删除，
+        # ManagerPackageSupport 的 companion-check 随之移除。仍要保证打包清单里的运行时版本
+        # 与随包 Python 侧修复策略一致，这里直接读策略文件校验。
+        $policyPath = Join-Path $root 'anim_batch_mod/attachment_repair_policy.json'
+        if (-not (Test-Path -LiteralPath $policyPath)) { throw 'Bundled attachment repair policy is missing.' }
+        $policyVersion = (Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json).version
+        if ($manifest.runtimeCompanionVersion -ne $policyVersion -or $manifest.attachmentRepairPolicyVersion -ne $policyVersion) { throw 'Packaging manifest runtime/profile versions are stale.' }
+        Write-Host ("Bundled repair profile {0}; skeleton/config hashes validated." -f $policyVersion)
     }
 }
 $totalBytes = ($sources | Measure-Object Size -Sum).Sum
@@ -124,7 +286,7 @@ $outDir = if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { [IO.Path]::GetFu
 $ancestorPath = $outDir
 while (-not [string]::IsNullOrWhiteSpace($ancestorPath)) {
     if (Test-Path -LiteralPath $ancestorPath) {
-        $ancestor = Get-Item -LiteralPath $ancestorPath
+        $ancestor = Get-Item -LiteralPath $ancestorPath -Force
         if (-not $ancestor.PSIsContainer -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Output path must contain only real directories.' }
     }
     $parent = [IO.Directory]::GetParent($ancestorPath)
@@ -141,12 +303,67 @@ $folder = 'HD2ModManager/'
 $artifactRecords = @()
 $artifactWork = $null
 if ($Mode -eq 'Full') {
-    $artifactWork = Join-Path $outDir ('.physics-' + [Guid]::NewGuid().ToString('N'))
-    & dotnet $helper physics $root $artifactWork
-    if ($LASTEXITCODE -ne 0) { throw 'Production physics export failed. No completed ZIP was published.' }
-    $proof = Get-Content -LiteralPath (Join-Path $artifactWork 'physics-provenance.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $physicsZip = Join-Path $artifactWork 'physics-runtime.zip'
-    if ($proof.owner -ne $artifacts[0].addonId -or $proof.guid -ne $artifacts[0].modGuid -or (Get-LiteralSha256 $physicsZip) -ne $proof.zipSha256 -or (Get-LiteralSha256 (Join-Path $root 'HD2ModCore.dll')) -ne $proof.inputs.'HD2ModCore.dll') { throw 'Production artifact provenance mismatch.' }
+    if ($artifacts[0].kind -eq 'managed-r27-physics-runtime') {
+        $physicsZip = $artifacts[0].sourcePathResolved
+        $proof = $r27Proof
+    } elseif ($artifacts[0].kind -eq 'accepted-r24-physics-runtime') {
+        $physicsZip = $artifacts[0].sourcePathResolved
+        $proof = [pscustomobject]@{
+            kind = $artifacts[0].kind
+            owner = $artifacts[0].addonId
+            guid = $artifacts[0].modGuid
+            runtimeVersion = $artifacts[0].runtimeVersion
+            vrdVersion = $artifacts[0].vrdVersion
+            routerVersion = $artifacts[0].routerVersion
+            compatVersion = $artifacts[0].compatVersion
+            zipSha256 = $artifacts[0].sha256
+            acceptedFormalReleaseSha256 = $artifacts[0].formalReleaseSha256
+            releaseManifestSha256 = $artifacts[0].releaseManifestSha256
+            patchSha256 = $r24Release.patchSha256
+            sourceArchiveSha256 = $r24Release.sourceArchiveSha256
+            resourceCount = 8
+            addons = $r24Release.addons
+            configResources = $r24Release.configResources
+            acceptedLuaBytesPreserved = $true
+            archivedConfigBytesPreserved = $true
+            producer = 'User-accepted R24 Chef formal companion'
+        }
+    } elseif ($artifacts[0].kind -eq 'accepted-r15-physics-runtime') {
+        $physicsZip = $artifacts[0].sourcePathResolved
+        $proof = [pscustomobject]@{
+            owner = $artifacts[0].addonId
+            guid = $artifacts[0].modGuid
+            runtimeVersion = $artifacts[0].runtimeVersion
+            vrdVersion = $artifacts[0].vrdVersion
+            routerVersion = $artifacts[0].routerVersion
+            compatVersion = $artifacts[0].compatVersion
+            zipSha256 = $artifacts[0].sha256
+            acceptedFormalReleaseSha256 = $artifacts[0].formalReleaseSha256
+            releaseManifestSha256 = $artifacts[0].releaseManifestSha256
+            nodes = $r15Release.nodes
+            models = $r15Release.modelContracts
+            producer = 'User-accepted R15-R2 Chef formal companion; exact accepted Lua payloads'
+        }
+    } elseif ($artifacts[0].kind -eq 'accepted-r10-physics-runtime') {
+        $physicsZip = $artifacts[0].sourcePathResolved
+        $proof = [pscustomobject]@{
+            owner = $artifacts[0].addonId
+            guid = $artifacts[0].modGuid
+            runtimeVersion = $artifacts[0].runtimeVersion
+            compatVersion = $artifacts[0].compatVersion
+            zipSha256 = $artifacts[0].sha256
+            acceptedFormalReleaseSha256 = $artifacts[0].formalReleaseSha256
+            releaseManifestSha256 = $artifacts[0].releaseManifestSha256
+            producer = 'User-accepted R10 formal companion; byte-identical source ZIP'
+        }
+    } else {
+        $artifactWork = Join-Path $outDir ('.physics-' + [Guid]::NewGuid().ToString('N'))
+        & dotnet $helper physics $root $artifactWork
+        if ($LASTEXITCODE -ne 0) { throw 'Production physics export failed. No completed ZIP was published.' }
+        $proof = Get-Content -LiteralPath (Join-Path $artifactWork 'physics-provenance.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $physicsZip = Join-Path $artifactWork 'physics-runtime.zip'
+        if ($proof.owner -ne $artifacts[0].addonId -or $proof.guid -ne $artifacts[0].modGuid -or (Get-LiteralSha256 $physicsZip) -ne $proof.zipSha256 -or (Get-LiteralSha256 (Join-Path $root 'HD2ModCore.dll')) -ne $proof.inputs.'HD2ModCore.dll') { throw 'Production artifact provenance mismatch.' }
+    }
     $info = Get-Item -LiteralPath $physicsZip
     $sources += [pscustomobject]@{ Relative = $artifacts[0].path; Path = $physicsZip; Size = $info.Length; ModifiedTicks = $info.LastWriteTimeUtc.Ticks; Hash = $null }
     $artifactRecords += [pscustomobject]@{ path = $folder + $artifacts[0].path; provenance = $proof }
@@ -154,13 +371,16 @@ if ($Mode -eq 'Full') {
 $entryRecords = New-Object 'System.Collections.Generic.List[object]'
 $settings = $manifest.settings | ConvertTo-Json -Depth 10 | ConvertFrom-Json
 if ($Mode -eq 'Startup') { $settings.Language = 'en-US' }
+$companionDescription = if ($Mode -eq 'Full' -and $artifacts[0].kind -eq 'managed-r27-physics-runtime') {
+    'R27 managed no-scan companion (2.3.27-release.noscan.1). On Apply, the manager binds the final numbered Patch and Unit resources to the Lua config. Enable only this companion and Chef; fixed resource reads replace Lua Patch enumeration.'
+} else { 'The selected production companion is verified against the packaging manifest before inclusion.' }
 $readme = @"
 HD2ModManager skeleton-test portable package ($managerVersion / $Mode / win-x64)
 
 GUI display: $repairDisplay. Program self-update controls and
 background update checks/downloads/installation are disabled in this build.
-Skeleton animation import prompts and the dual-skeleton option default off;
-enable them explicitly in Settings when needed.
+Fresh-package legacy Lua/boot safety flags remain off. Retired built-in Lua
+and boot controls are not distribution features; no companion is auto-installed.
 
 Install Microsoft .NET 10 Desktop Runtime x64 before launching HD2ModManager.exe.
 Also install Microsoft Visual C++ v14 x64 Redistributable (2015-2022 or newer).
@@ -171,17 +391,14 @@ Choose your own game-data directory and Mod library in Settings.
 Personal paths, active profiles, user libraries, game files, indexes, logs, caches,
 PDBs, BAKs, tests and experimental delivery ZIPs are excluded.
 Full additionally includes runtime companions at 运行时配套/物理运行时.zip:
-a production physics package generated from this installation's Core assembly,
-with root manifest.json and three patch files (Arsenal direct-import layout).
+$companionDescription
 Import the physics ZIP into your Mod manager, enable ONE physics runtime,
 redeploy and completely restart the game. Requires a compatible shared loader
-and character patches containing physics parameters. Do not enable both the
-built-in and external physics runtimes. Physics is independent of grip options.
+and character patches containing physics parameters. Do not load duplicate physics
+runtimes. Physics is independent of grip options.
 Startup does NOT include this artifact and remains a loader-only diagnostic.
-Full includes the production B3 generator and independent FP Source module.
-Each dual-skeleton model export automatically creates its own base-runtime ZIP
-and options-panel ZIP; import them separately. Model-specific test ZIPs are not
-used as templates or included. Physics remains an independent companion.
+Dual-skeleton/B3 manager export is retired. Historical Python support files
+do not enable that export. Physics remains an independent companion.
 Automatic metadata/index checks and built-in Lua/physics are off in the fresh
 settings. Configure them explicitly for your own library; installed settings
 and the original library have NOT been changed by packaging.
@@ -252,12 +469,36 @@ foreach ($source in $sources) {
         throw "Source changed during packaging. Retry after maintenance finishes: $($source.Relative)"
     }
 }
-# The assembly shipped in this ZIP must be the same assembly that generated
-# its companion, even if maintenance happened between export and compression.
+# For Core-generated companions, the packaged assembly must be the assembly
+# that generated them. Accepted R10/R15/R24 companions instead carry their own pinned
+# formal-release provenance and do not claim to come from the generic Core.
 foreach ($artifact in $artifactRecords) {
-    foreach ($dependency in $artifact.provenance.inputs.PSObject.Properties) {
-        $matched = @($sources | Where-Object { $_.Relative -eq $dependency.Name })
-        if ($matched.Count -ne 1 -or $matched[0].Hash -ne $dependency.Value) { throw "Production companion/packaged assembly mismatch: $($dependency.Name)" }
+    if ($artifact.provenance.kind -eq 'managed-r27-physics-runtime') {
+        $requiredPins = @{
+            '运行时配套/物理运行时.zip' = $artifact.provenance.zipSha256
+            '运行时配套/r27-noscan-release.json' = $artifact.provenance.releaseSha256
+            'HD2ModCore.dll' = $artifact.provenance.coreSha256
+        }
+        foreach ($relative in $requiredPins.Keys) {
+            $matched = @($sources | Where-Object { $_.Relative -eq $relative })
+            if ($matched.Count -ne 1 -or $matched[0].Hash -ne $requiredPins[$relative]) { throw "R27 input changed before packaging: $relative" }
+        }
+    } elseif ($artifact.provenance.kind -eq 'accepted-r24-physics-runtime') {
+        $acceptedInputs = @{
+            '运行时配套/物理运行时.zip' = $artifact.provenance.zipSha256
+            '运行时配套/formal-physics-release.json' = $artifact.provenance.acceptedFormalReleaseSha256
+            '运行时配套/r24-release-manifest.json' = $artifact.provenance.releaseManifestSha256
+        }
+        foreach ($relative in $acceptedInputs.Keys) {
+            $matched = @($sources | Where-Object { $_.Relative -eq $relative })
+            if ($matched.Count -ne 1 -or $matched[0].Hash -ne $acceptedInputs[$relative]) { throw "R24 accepted input changed before packaging: $relative" }
+        }
+    }
+    if ($null -ne $artifact.provenance.inputs) {
+        foreach ($dependency in $artifact.provenance.inputs.PSObject.Properties) {
+            $matched = @($sources | Where-Object { $_.Relative -eq $dependency.Name })
+            if ($matched.Count -ne 1 -or $matched[0].Hash -ne $dependency.Value) { throw "Production companion/packaged assembly mismatch: $($dependency.Name)" }
+        }
     }
 }
 Move-Item -LiteralPath $partial -Destination $zipPath

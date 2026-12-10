@@ -123,6 +123,72 @@
                 </StackPanel>
             </DataTemplate>
 
+            <!-- 单骨架动画配套专属：主骨架开关已停用（方案 A 同 id 覆盖主动画），只留动画上传入口。 -->
+            <DataTemplate x:Key="CardTemplate.PrimarySkeleton">
+                <StackPanel>
+                    <!-- 主骨架功能与开关整体隐藏；ShowPrimarySkeletonToggle 恒为 false。 -->
+                    <Grid Visibility="{Binding ShowPrimarySkeletonToggle, Converter={StaticResource BoolToVis}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                            <TextBlock Text="是否设置为主骨架"
+                                       Foreground="{StaticResource TextPrimary}"
+                                       FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding PrimarySkeletonSummary}"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,4,0,0"
+                                       FontSize="12"/>
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" Style="{StaticResource AppToggleSwitch}"
+                                  IsChecked="{Binding IsPrimarySkeleton, Mode=TwoWay}"
+                                  IsEnabled="{Binding CanTogglePrimarySkeleton}"
+                                  VerticalAlignment="Center" Margin="12,0,0,0"
+                                  AutomationProperties.Name="是否设置为主骨架"/>
+                    </Grid>
+                    <!--
+                        上传动画资源：只在单骨架动画配套详情页出现。按钮本身不解释规则——
+                        写回/高位覆盖的取舍由点击后的窗口说明，卡片上只留一句现状和结果备注，
+                        避免卡面文字与消息中心重复。
+                    -->
+                    <Grid Margin="0,0,0,0"
+                          Visibility="{Binding ShowAnimationUpload, Converter={StaticResource BoolToVis}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                            <TextBlock Text="上传动画资源修改自定义动画"
+                                       Foreground="{StaticResource TextPrimary}"
+                                       FontWeight="SemiBold"
+                                       TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding AnimationUploadSummary}"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,4,0,0"
+                                       FontSize="12"/>
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Style="{StaticResource AppSecondaryButton}"
+                                Content="上传动画资源"
+                                Command="{Binding UploadAnimationCommand}"
+                                IsEnabled="{Binding CanUploadAnimation}"
+                                VerticalAlignment="Center"
+                                Margin="12,0,0,0"
+                                Padding="14,6"
+                                AutomationProperties.Name="上传动画资源修改自定义动画"/>
+                    </Grid>
+                    <TextBlock Text="{Binding AnimationUploadNote}"
+                               Foreground="{StaticResource Accent}"
+                               TextWrapping="Wrap"
+                               Margin="0,8,0,0"
+                               FontSize="12"
+                               Visibility="{Binding HasAnimationUploadNote, Converter={StaticResource BoolToVis}}"/>
+                </StackPanel>
+            </DataTemplate>
+
             <!-- 关掉的 section 不再绘制；勾选会立刻存盘，点卡标题右侧的「应用」才烘进 patch。 -->
             <DataTemplate x:Key="CardTemplate.VpkComponents">
                 <StackPanel>
@@ -262,6 +328,43 @@
                                Foreground="{StaticResource TextSecondary}"
                                TextWrapping="Wrap"
                                Margin="0,8,0,0"/>
+                    <!--
+                        修复版本更新的骨骼：入口放资产标签卡片下方，直接修复当前选中条目
+                        自身携带的动画 patch（含普通动画 patch 导入与单骨架动画配套）。
+                    -->
+                    <Grid Margin="0,12,0,0"
+                          Visibility="{Binding ShowSkeletonRepair, Converter={StaticResource BoolToVis}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                            <TextBlock Text="修复版本更新的骨骼"
+                                       Foreground="{StaticResource TextPrimary}"
+                                       FontWeight="SemiBold"
+                                       TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding SkeletonRepairSummary}"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,4,0,0"
+                                       FontSize="12"/>
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Style="{StaticResource AppSecondaryButton}"
+                                Content="修复版本更新的骨骼"
+                                Command="{Binding RepairSkeletonVersionCommand}"
+                                IsEnabled="{Binding CanRepairSkeletonVersion}"
+                                VerticalAlignment="Center"
+                                Margin="12,0,0,0"
+                                Padding="14,6"
+                                AutomationProperties.Name="修复版本更新的骨骼"/>
+                    </Grid>
+                    <TextBlock Text="{Binding SkeletonRepairNote}"
+                               Foreground="{StaticResource Accent}"
+                               TextWrapping="Wrap"
+                               Margin="0,8,0,0"
+                               FontSize="12"
+                               Visibility="{Binding HasSkeletonRepairNote, Converter={StaticResource BoolToVis}}"/>
                 </StackPanel>
             </DataTemplate>
 

@@ -75,6 +75,29 @@ internal static class ChefArmorMappingTransport
         PublishCanonical(path, text);
     }
 
+    /// <summary>
+    /// Native First 接管目标后，普通链接必须是**同 revision 的空投影**。
+    /// 不能沿用上一版 link=：那会在运行时认证之前就覆盖原生 Unit。
+    /// </summary>
+    public static void PublishEmptyNormalProjection(string registryRoot, HD2ModCore.Domain.RuntimeArmorRegistryDocument document)
+    {
+        var path = Path.Combine(registryRoot, "wardrobe.links");
+        var text = "schema=3\nrevision=" + document.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            + "\nenabled=" + (document.Enabled ? "true" : "false") + "\nmode=apply\n";
+        if (File.Exists(path))
+        {
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                { stream.Write(new UTF8Encoding(false).GetBytes(text)); stream.Flush(flushToDisk: true); }
+                File.Move(temporary, path, overwrite: true);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+        PublishCanonical(path, text);
+    }
+
     public static void RethrowIfMirrorFailure(Exception exception)
     {
         // The legacy links compiler catches IO failures. Do not silently report

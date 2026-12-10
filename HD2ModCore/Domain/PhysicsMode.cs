@@ -3,9 +3,8 @@ namespace HD2ModCore.Domain;
 /// <summary>
 /// 物理骨骼（jigglebone 二次运动）的落地方式。
 ///
-/// 和 <see cref="ArmorMappingMode"/> 是同一套三态语义，但物理**没有"真映射"这一档**——
-/// 物理是纯运行时计算，不存在"把结果写进注册表数据"的形态。所以这里的三个值是
-/// 关闭 / 独占入口 / 外置入口。
+/// 与 <see cref="ArmorMappingMode"/> 保留相同的历史三态编号；设置页只提供关闭 / 外置入口。
+/// 物理是纯运行时计算，没有"真映射"这一档；历史独占值仅供旧设置与内部实现兼容。
 /// </summary>
 public enum PhysicsMode
 {
@@ -13,14 +12,14 @@ public enum PhysicsMode
 	Off = 0,
 
 	/// <summary>
-	/// 独占 lua 入口。管理器占用 boot，把物理运行时合并进启动补丁。
-	/// 只有总开关「启用管理器内置 lua 类功能」打开时才可选。
+	/// 历史独占 lua 入口。保留编号和内部实现，不再是设置页选项。
+	/// 正常设置读写经 <see cref="PhysicsModes.Normalize"/> 收敛为外置入口。
 	/// </summary>
 	ExclusiveLuaEntry = 1,
 
 	/// <summary>
-	/// 外置 lua 入口兼容。物理运行时打成一个独立的 Lua 补丁包，
-	/// 由玩家自己加进 mod 库部署，交给外置加载器加载；管理器不碰 boot。
+	/// 外置加载器兼容。导出已验收的成套 R24 物理运行时 ZIP，
+	/// 由玩家手动导入 mod 库部署；不使用旧单 Lua 导出路径。
 	/// </summary>
 	ExternalLuaEntry = 2,
 }
@@ -56,29 +55,25 @@ public static class PhysicsModes
 		PhysicsMode.ExclusiveLuaEntry =>
 			"物理运行时合并进管理器自己的启动补丁，由游戏自身的 Lua VM 加载，不需要第三方加载器。",
 		PhysicsMode.ExternalLuaEntry =>
-			"物理运行时打成一个独立的 Lua 补丁包，点「应用」后会打开所在文件夹，由你手动加进 mod 库部署。管理器不占用 boot 入口。",
+			"导出已验收的成套 R24 物理运行时 ZIP，并打开所在文件夹，由你手动导入 mod 库部署；管理器不会自动部署该包。",
 		PhysicsMode.Off =>
-			"不投放任何物理 Lua，护甲的头发/裙摆保持静态。",
+			"不导出或启用物理运行时；已手动加入 mod 库的外置包需由你自行管理。",
 		_ => string.Empty,
 	};
 
 	/// <summary>
-	/// 当前可选的档位。**总开关关闭时不提供「独占」**——选项本身就表达能力边界，
-	/// 而不是让用户选完再发现无效。
+	/// 当前仅提供外置与关闭。保留历史参数以兼容调用方，其值不再控制选项。
 	/// </summary>
 	public static IReadOnlyList<PhysicsMode> AvailableFor(bool builtInLuaEnabled)
-		=> builtInLuaEnabled
-			? [PhysicsMode.ExclusiveLuaEntry, PhysicsMode.ExternalLuaEntry, PhysicsMode.Off]
-			: [PhysicsMode.ExternalLuaEntry];
+		=> [PhysicsMode.ExternalLuaEntry, PhysicsMode.Off];
 
 	/// <summary>
-	/// 把持久化的整数值收敛到合法档位。
-	/// 总开关关闭时，「独占」与「关闭」都收敛到「外置」——
-	/// 前者不可选；后者在那套选项里不存在（不想用物理就不把包加进库）。
+	/// 历史「独占」统一收敛到「外置」，保留使用运行时的意图。
+	/// 关闭及未知值仍为关闭；历史总开关参数不再改变模式。
 	/// </summary>
 	public static PhysicsMode Normalize(int value, bool builtInLuaEnabled)
 	{
-		if (!builtInLuaEnabled) return PhysicsMode.ExternalLuaEntry;
-		return Enum.IsDefined(typeof(PhysicsMode), value) ? (PhysicsMode)value : Default;
+		var mode = Enum.IsDefined(typeof(PhysicsMode), value) ? (PhysicsMode)value : Default;
+		return mode == PhysicsMode.ExclusiveLuaEntry ? PhysicsMode.ExternalLuaEntry : mode;
 	}
 }

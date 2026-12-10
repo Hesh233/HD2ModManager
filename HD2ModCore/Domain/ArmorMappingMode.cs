@@ -4,7 +4,7 @@ namespace HD2ModCore.Domain;
 /// 护甲外观映射的落地方式。
 ///
 /// <para>
-/// 与 <see cref="PhysicsMode"/> **同一套三态**（关闭 / 独占 boot / 外置加载器兼容）。
+/// 与 <see cref="PhysicsMode"/> 保留同一套历史三态编号；设置页只提供关闭 / 外置加载器兼容。
 /// 护甲映射曾经有第四档「真映射」（把件表直接写进游戏注册表数据），2026-11-11 停用：
 /// 游戏改了注册表文件的校验方式，写过的文件一进游戏就闪退。详见
 /// <c>docs/agent/dl-bin-write-freeze-20261111.md</c>。
@@ -23,8 +23,8 @@ public enum ArmorMappingMode
 	Off = 0,
 
 	/// <summary>
-	/// 独占 boot。管理器占用 boot 入口投放运行时，不依赖任何第三方加载器；支持热切换。
-	/// 只有总开关「启用管理器内置 lua 类功能」打开时才可选。
+	/// 历史独占 boot 值。保留编号和内部实现以兼容旧 schema，不再是设置页选项。
+	/// 正常设置读写经 <see cref="ArmorMappingModes.Normalize"/> 收敛为外置入口。
 	/// </summary>
 	ExclusiveLuaEntry = 1,
 
@@ -72,7 +72,7 @@ public static class ArmorMappingModes
 		ArmorMappingMode.ExclusiveLuaEntry =>
 			"外观映射的运行时合并进管理器自己的启动补丁，由游戏自身的 Lua VM 加载，不需要第三方加载器。改动在游戏运行中即可生效。",
 		ArmorMappingMode.ExternalLuaEntry =>
-			"兼容 Chef Shared Loader 和 Bingus：运行时作为独立补丁投放，不占用 boot；Chef 从沙箱允许的单层文件读取映射，保留 Bingus 原协议路径。",
+			"兼容 Chef Shared Loader 和 Bingus：运行时作为独立补丁投放；Chef 从沙箱允许的单层文件读取映射，保留 Bingus 原协议路径。",
 		ArmorMappingMode.Off =>
 			"不投放任何外观映射运行时，护甲保持原版外观。",
 		_ => string.Empty,
@@ -154,23 +154,19 @@ public static class ArmorMappingModes
 		=> Enum.IsDefined(typeof(ArmorMappingMode), value) ? (ArmorMappingMode)value : Default;
 
 	/// <summary>
-	/// 当前可选的档位。**总开关关闭时不提供「独占 boot」**——管理器不占 boot，
-	/// 那一档在物理上就无法实现，所以直接从选项里去掉，而不是让用户选完发现无效。
+	/// 当前仅提供外置与关闭。保留历史参数以兼容调用方，其值不再控制选项。
 	/// </summary>
 	public static IReadOnlyList<ArmorMappingMode> AvailableFor(bool builtInLuaEnabled)
-		=> builtInLuaEnabled
-			? [ArmorMappingMode.ExclusiveLuaEntry, ArmorMappingMode.ExternalLuaEntry, ArmorMappingMode.Off]
-			: [ArmorMappingMode.ExternalLuaEntry, ArmorMappingMode.Off];
+		=> [ArmorMappingMode.ExternalLuaEntry, ArmorMappingMode.Off];
 
 	/// <summary>
-	/// 把持久化的整数值收敛到合法档位，并考虑总开关。
-	/// 总开关关闭时「独占」收敛到「外置」——保留"用运行时"这层意图，
-	/// 而不是掉到「关闭」把功能悄悄关掉。
+	/// 历史「独占」统一收敛到「外置」，保留使用运行时的意图。
+	/// 关闭及未知值仍为关闭；历史总开关参数不再改变模式。
 	/// </summary>
 	public static ArmorMappingMode Normalize(int value, bool builtInLuaEnabled)
 	{
 		var mode = FromStoredValue(value);
-		if (!builtInLuaEnabled && mode == ArmorMappingMode.ExclusiveLuaEntry)
+		if (mode == ArmorMappingMode.ExclusiveLuaEntry)
 			return ArmorMappingMode.ExternalLuaEntry;
 		return mode;
 	}

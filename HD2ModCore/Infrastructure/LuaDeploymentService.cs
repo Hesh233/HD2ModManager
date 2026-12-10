@@ -259,28 +259,46 @@ public sealed class LuaDeploymentService : ILuaDeploymentService
 				}
 				else
 				{
-					try
+					var (scanned, scanError) = await TryScanEntriesAsync(baseFile.FilePath, cancellationToken).ConfigureAwait(false);
+					if (scanned is null)
 					{
-						entries = await new HD2ModAdaptation.PatchReconstruction.PatchTocScanner()
-							.ScanEntriesAsync(baseFile.FilePath, cancellationToken)
-							.ConfigureAwait(false);
-					}
-					catch (Exception exception) when (IsExpectedReadFailure(exception))
-					{
-						if (IsLuaBootArchive(group.Key.ArchiveHex16))
+						// **索引与扫描之间的竞态**：同一次部署被重复触发时，另一条流水线会把
+						// 这个文件短暂替换/删掉，索引里记的路径就"刚被拿走"。
+						// 先按文件系统现状把同一组的文件找回来再扫一次——用户 2026-11-24 报的
+						// `9ba626afa44a3aa3.patch_1` 找不到但其实就在盘上，正是这种竞态。
+						var nodeDirectory = Path.Combine(modsRootDirectory, snapshot.Nodes[profileEntry.NodeId].RelativePath);
+						var repaired = TryLocatePatchFile(nodeDirectory, group.Key.ArchiveHex16, group.Key.NormalizedOrder);
+						if (repaired is not null
+							&& !string.Equals(repaired, baseFile.FilePath, StringComparison.OrdinalIgnoreCase))
 						{
-							issues.Add(new CoreIssue(
-								CoreIssueSeverity.Error,
-								"LuaDetectionFailed",
-								$"The Lua entry Archive could not be inspected safely: {exception.Message}",
-								baseFile.FilePath,
-								profileEntry.NodeId,
-								ExceptionMessage: exception.ToString()));
+							var (rescanned, repairError) = await TryScanEntriesAsync(repaired, cancellationToken).ConfigureAwait(false);
+							if (rescanned is not null)
+							{
+								scanned = rescanned;
+								baseFile = baseFile with { FilePath = repaired, FileName = Path.GetFileName(repaired) };
+							}
+							else
+							{
+								scanError = repairError ?? scanError;
+							}
 						}
+					}
+					if (scanned is null)
+					{
+						// 真的读不了也不该把整次部署判死：这个组随后会按"没提供 boot"原样部署，
+						// 复制不到文件时部署阶段自然会报出真正的失败。这里只点名跳过。
+						issues.Add(new CoreIssue(
+							CoreIssueSeverity.Warning,
+							"LuaDetectionSkipped",
+							$"The Lua entry archive could not be inspected and was skipped: {scanError?.Message}",
+							baseFile.FilePath,
+							profileEntry.NodeId,
+							ExceptionMessage: scanError?.ToString()));
 						continue;
 					}
+					entries = scanned;
 
-					var luaEntries = entries.Where(entry => LuaAssetKeys.IsBoot(entry.AssetKey)).ToArray();
+					var luaEntries = scanned.Where(entry => LuaAssetKeys.IsBoot(entry.AssetKey)).ToArray();
 					if (luaEntries.Length == 0) continue;
 					if (luaEntries.Length > 1)
 					{
@@ -293,7 +311,7 @@ public sealed class LuaDeploymentService : ILuaDeploymentService
 						continue;
 					}
 					knownLuaEntry = luaEntries[0];
-					assetCount = entries.Count;
+					assetCount = scanned.Count;
 				}
 
 				if (knownLuaEntry is null) continue;
@@ -1003,6 +1021,56 @@ public sealed class LuaDeploymentService : ILuaDeploymentService
 
 	private static bool IsExpectedReadFailure(Exception exception)
 		=> exception is IOException or InvalidDataException or EndOfStreamException or UnauthorizedAccessException;
+
+	/// <summary>扫描一个 patch 的 TOC；读不了返回 <c>null</c> 和原因，不向调用方抛。</summary>
+	private static async ValueTask<(IReadOnlyList<HD2ModAdaptation.PatchReconstruction.PatchTocEntry>? Entries, Exception? Error)>
+		TryScanEntriesAsync(string path, CancellationToken cancellationToken)
+	{
+		try
+		{
+			var entries = await new HD2ModAdaptation.PatchReconstruction.PatchTocScanner()
+				.ScanEntriesAsync(path, cancellationToken).ConfigureAwait(false);
+			return (entries, null);
+		}
+		catch (Exception exception) when (IsExpectedReadFailure(exception))
+		{
+			return (null, exception);
+		}
+	}
+
+	/// <summary>
+	/// 按"节点里现在实际有哪些文件"找回某一组 patch 的 base（规范名 <c>&lt;archive&gt;.patch_&lt;order&gt;</c>）。
+	/// 只用于"索引之后文件被换走"的恢复，找不到就返回 <c>null</c>；不做任何猜测性重命名。
+	/// </summary>
+	private static string? TryLocatePatchFile(string nodeDirectory, string archiveHex16, int normalizedOrder)
+	{
+		if (!Directory.Exists(nodeDirectory)) return null;
+		var expectedName = $"{archiveHex16}.patch_{normalizedOrder}";
+		var directories = new List<string> { nodeDirectory };
+		if (ModNodePayloadLayout.TryGetExistingVpkPatchDirectory(nodeDirectory) is { } payload)
+			directories.Add(payload);
+		directories.Add(ModNodePayloadLayout.GetOverwriteDirectory(nodeDirectory));
+		foreach (var directory in directories.Distinct(StringComparer.OrdinalIgnoreCase))
+		{
+			if (!Directory.Exists(directory)) continue;
+			var direct = Path.Combine(directory, expectedName);
+			if (File.Exists(direct)) return direct;
+			try
+			{
+				var match = Directory
+					.EnumerateFiles(directory, archiveHex16 + ".patch_*", SearchOption.TopDirectoryOnly)
+					.FirstOrDefault(path => string.Equals(Path.GetFileName(path), expectedName, StringComparison.OrdinalIgnoreCase));
+				if (match is not null) return match;
+			}
+			catch (Exception exception) when (exception is IOException
+				or UnauthorizedAccessException
+				or DirectoryNotFoundException)
+			{
+				// 目录正在被另一条流水线重命名/删除：当作没找到。
+			}
+		}
+		return null;
+	}
 
 	private sealed record LuaDocumentSource(ModNodeId NodeId, int ProfileLoadOrder, PatchGroupIdentity Group, LuaPatchDocument Document);
 	// 一个"提供 boot 的 patch 组"。管理器只用它做一件事：判断 Lua 启动入口是否被争用。

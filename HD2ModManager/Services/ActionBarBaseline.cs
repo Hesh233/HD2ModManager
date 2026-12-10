@@ -81,6 +81,7 @@ public static class ActionBarBaseline
 		// 与 ModDetailsPageViewModel.Actions.cs 的 SyncActionVisibility 逐条对应（2026-11-10 的状态）。
 		PageActionKind.Table => page.CanUsePatchTools,
 		PageActionKind.RebuildVpk => page.HasRebuildSource,
+        PageActionKind.IndependentSkeleton => page.CanUpdateIndependentSkeleton,
 		PageActionKind.Fix or PageActionKind.CrossArmor or PageActionKind.Compact
 			or PageActionKind.Package or PageActionKind.Helmet or PageActionKind.Merge
 			=> page.ShowPatchTools,

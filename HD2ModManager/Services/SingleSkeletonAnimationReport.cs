@@ -7,33 +7,56 @@ namespace HD2ModManager.Services;
 /// <summary>Commit only the control-safe standalone single processor with real IK diagnostics.</summary>
 internal static class SingleSkeletonAnimationReport
 {
+    private sealed record PlaybackContract(string Revision, string SourceSha256, string BundleSha256, int Clips, int Bones);
+
+    private static readonly PlaybackContract NormalR2 = new("normal-reference-r2",
+        "4030765f8066141df8ecd0440322d128a4827d2cf9f5064a3a918b34eaefbf18",
+        "5df2f22b11bba8b30ffa4a231c6c56949ada67b66d56b429482e260e052ddc5a", 3180, 90);
+
+    // This tuple identifies the installed 2026-12-08 playback bundle, not just a clip count.
+    private static readonly PlaybackContract NormalR3 = new("normal-reference-r3-20261208",
+        "dd36fd0305cb937603863d79e9ba43073fad75005bb4ed33f85a4900f65dfee0",
+        "42098c31e53f919132393066fb98f0e59087936cc4fa7f120817f3fb930eab91", 3353, 91);
+
     internal static void Validate(string json, bool allowSample = false)
     {
         using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
+        Validate(document.RootElement, allowSample);
+    }
+
+    // Return the authenticated full clip count for the independent-resource gate.
+    internal static int Validate(JsonElement root, bool allowSample = false)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("单骨架动画构建报告不是 JSON 对象。");
         bool Text(string name,string value) => root.TryGetProperty(name,out var item) && item.ValueKind==JsonValueKind.String && item.GetString()==value;
         bool Flag(string name,bool value) => root.TryGetProperty(name,out var item) && item.ValueKind==(value?JsonValueKind.True:JsonValueKind.False);
         bool Number(string name,out int value)
         {value=0;return root.TryGetProperty(name,out var item) && item.ValueKind==JsonValueKind.Number && item.TryGetInt32(out value);}
+        var contract = Text("playbackRevision", NormalR2.Revision) ? NormalR2
+            : Text("playbackRevision", NormalR3.Revision) ? NormalR3 : null;
+        if (contract is null || !Text("referencePlaybackSha256", contract.SourceSha256)
+            || !Text("referencePlaybackBundleSha256", contract.BundleSha256)
+            || !Number("referencePlaybackClips", out var templates) || templates != contract.Clips)
+            throw new InvalidDataException("单骨架动画的正常播放模板不匹配：仅支持完整的 R2 或 R3 版本、SHA 与条数组合。");
+
         var built=root.TryGetProperty("animations",out var animations) && animations.ValueKind==JsonValueKind.Array?animations.GetArrayLength():-1;
         var sampleOnly=root.TryGetProperty("sampleOnly",out var sample) && sample.ValueKind==JsonValueKind.True;
         var fingerSafe=Text("pipelineVersion","1.0.22");
         var optimized=Text("pipelineVersion","1.0.21") || fingerSafe;
         var legacy=Text("pipelineVersion","1.0.20") && !root.TryGetProperty("outputEncodingProfile",out _);
         var valid=Text("status","complete") && (legacy || optimized)
+            && (contract != NormalR3 || (fingerSafe && Number("channelCount", out var channels) && channels == contract.Bones))
             && (!fingerSafe || Text("fingerSegmentPolicy","native-axis-source-length-finger-chain-v1")) && Text("skeleton","hd2")
             && Text("processor","anim_batch_mod.batch.build_batch_entries") && Text("processingProfile","standard-single-v3-normal-reference")
-            && Text("playbackRevision","normal-reference-r2") && Text("frameTimePolicy","user-normal-pack-template")
+            && Text("frameTimePolicy","user-normal-pack-template")
             && Flag("preservePlaybackTiming",false) && Flag("preserveReferencePlayback",true)
-            && Text("referencePlaybackSha256","4030765f8066141df8ecd0440322d128a4827d2cf9f5064a3a918b34eaefbf18")
-            && Text("referencePlaybackBundleSha256","5df2f22b11bba8b30ffa4a231c6c56949ada67b66d56b429482e260e052ddc5a")
-            && Number("referencePlaybackClips",out var templates) && templates==3180
             && Text("controlMarkerPolicy","original-hd2-local-v1") && Flag("preserveUnmodifiedChannels",false)
             && Flag("sourceRigRetained",false) && Flag("attachmentLua",false) && Flag("attachmentSwap",false)
             && Flag("preserveHandBendFrame",false) && Flag("preserveSourceKeyTimes",false) && Flag("preserveUnchangedBytes",true)
-            && Number("boneCount",out var bones) && bones==90
+            && Number("boneCount",out var bones) && bones==contract.Bones
             && Number("expected_animations",out var expected) && expected>0 && expected==built
-            && Number("available_animations",out var available) && available==3180 && available>=expected
+            && Number("available_animations",out var available) && available==contract.Clips && available>=expected
             && (allowSample || (!sampleOnly && available==expected)) && (available==expected || sampleOnly)
             && root.TryGetProperty("ikChains",out var chainDocument) && chainDocument.ValueKind==JsonValueKind.Object;
         // The accepted size pass is output-only: the R2 reference/IK contract
@@ -93,6 +116,8 @@ internal static class SingleSkeletonAnimationReport
             || !root.TryGetProperty("armRequestedTargetMaxDistance", out var displacement)
             || displacement.ValueKind != JsonValueKind.Number || !displacement.TryGetDouble(out var deviation) || !double.IsFinite(deviation) || deviation < 0) valid = false;
         if(!Number("ikEvaluations",out var evaluations) || evaluations<0 || (ikEnabled && evaluations==0))valid=false;
-        if(!valid)throw new InvalidDataException("单骨架动画缺少正常包R2播放模板、原生手指轴、标准手脚IK或已验收体积优化的字节保留/播放边界契约；旧版错误绑定和不完整动画不能入库。");
+        if (!valid)
+            throw new InvalidDataException($"单骨架动画未通过 {contract.Revision} 契约：检查骨骼通道、动画完整性、原生手指轴、手脚 IK 及字节保留/播放边界。");
+        return contract.Clips;
     }
 }

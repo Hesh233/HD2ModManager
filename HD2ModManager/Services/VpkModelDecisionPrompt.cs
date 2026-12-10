@@ -25,15 +25,26 @@ internal static class VpkModelDecisionPrompt
         Func<string, CancellationToken, Task<VpkTargetArmorOption?>> requestTargetArmor)
     {
         var ask = SettingsService.GetAskToInstallSkeletonAnimation();
-        var allowDual = SettingsService.GetEnableDualSkeletonAnimationVersion();
-        return CollectAsync(model, ask, allowDual, new VpkModelDecisionPromptSteps(
-            (name, token) => VpkChoicePrompt.ShowImportRoutesWithDualAsync(name, allowDual, token),
+        var source = ScaleVisionContext.Current?.SourceVpk;
+        return CollectVpkAsync(model, ask, new VpkModelDecisionPromptSteps(
+            (name, token) => VpkChoicePrompt.ShowImportRoutesAsync(name, token),
             (name, skeleton, token) => skeleton ? ModelScalePrompt.ShowSkeletonAsync(name, token) : ModelScalePrompt.ShowAsync(name, token),
-            requestTargetArmor, AnimationThreadCountPrompt.ShowAsync, VpkAnimationBuildService.IsRuntimeAvailable), cancellationToken);
+            requestTargetArmor, AnimationThreadCountPrompt.ShowAsync, VpkAnimationBuildService.IsRuntimeAvailable),
+            async (scale, token) =>
+            {
+                var sha = await VpkOfflineBlinkBuildService.ProbeSourceAsync(source, token).ConfigureAwait(false);
+                return sha is null ? new VpkOfflineBlinkPrompt.Choice(null)
+                    : await VpkOfflineBlinkPrompt.ShowAsync(model, sha, token).ConfigureAwait(false);
+            }, cancellationToken);
     }
 
-    internal static async Task<VpkModelDecision?> CollectAsync(string model, bool ask, bool allowDual,
+    internal static Task<VpkModelDecision?> CollectAsync(string model, bool ask,
         VpkModelDecisionPromptSteps steps, CancellationToken cancellationToken)
+        => CollectVpkAsync(model, ask, steps, null, cancellationToken);
+
+    internal static async Task<VpkModelDecision?> CollectVpkAsync(string model, bool ask,
+        VpkModelDecisionPromptSteps steps, Func<double, CancellationToken, Task<VpkOfflineBlinkPrompt.Choice?>>? chooseBlink,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!ask) return VpkModelDecision.ForImportRoute(VpkImportRoute.OriginalFormat, modelScale: 1.0);
@@ -41,8 +52,8 @@ internal static class VpkModelDecisionPrompt
         var route = await steps.ChooseRoute(model, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (route is null) return null;
-        if (!VpkChoicePrompt.AvailableImportRoutes(allowDual).Contains(route.Value))
-            throw new InvalidOperationException("双骨架动画版本尚未启用，不能选择该导入路线。");
+        if (!VpkChoicePrompt.AvailableImportRoutes.Contains(route.Value))
+            throw new InvalidOperationException("不能选择该导入路线。");
         var skeleton = route != VpkImportRoute.OriginalFormat;
         if (skeleton && !steps.IsRuntimeAvailable())
             throw new InvalidOperationException("制作骨架护甲需要完整随包 Python 运行时，请更新完整管理器后重试。");
@@ -53,29 +64,27 @@ internal static class VpkModelDecisionPrompt
         if (!VpkModelScalePolicy.IsValid(scale.Value)) throw new InvalidDataException("模型大小倍率必须大于 0 且不超过 10。");
         if (!skeleton) return VpkModelDecision.ForImportRoute(route.Value, scale.Value);
 
-        // 倍率确认后马上询问；这里只保存目标，绝不提前执行换甲或打包。
+        var blink = chooseBlink is null ? new VpkOfflineBlinkPrompt.Choice(null)
+            : await chooseBlink(scale.Value, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (blink is null) return null;
+        // 这里只保存目标，绝不提前执行换甲或打包。
         var target = await steps.ChooseTargetArmor(model, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         var threads = await steps.ChooseAnimationThreads(model, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (threads is null) return null;
         AnimationThreadCount.Validate(threads.Value);
-        return VpkModelDecision.ForImportRoute(route.Value, scale.Value, threads.Value) with { TargetArmor = target };
+        return VpkModelDecision.ForImportRoute(route.Value, scale.Value, threads.Value) with { TargetArmor = target, OfflineBlink = blink.Options };
     }
 }
 
 internal static class VpkChoicePrompt
 {
-    internal static IReadOnlyList<VpkImportRoute> AvailableImportRoutes(bool allowDual)
-    {
-        var routes = new List<VpkImportRoute>();
-        if (allowDual) routes.Add(VpkImportRoute.DualSkeletonWithLua);
-        routes.Add(VpkImportRoute.SingleSkeleton);
-        routes.Add(VpkImportRoute.OriginalFormat);
-        return routes;
-    }
+    internal static readonly IReadOnlyList<VpkImportRoute> AvailableImportRoutes =
+        [VpkImportRoute.SingleSkeleton, VpkImportRoute.OriginalFormat];
 
-    internal static StackPanel BuildImportRoutesPanel(string model, bool allowDual, Action<VpkImportRoute>? selected = null)
+    internal static StackPanel BuildImportRoutesPanel(string model, Action<VpkImportRoute>? selected = null)
     {
         var panel = new StackPanel { Margin = new Thickness(20) };
         panel.Children.Add(new TextBlock
@@ -83,20 +92,18 @@ internal static class VpkChoicePrompt
             Text = $"模型「{model}」请选择导入流程：\n"
                 + "原版格式：沿用标准 VPK→patch 导入，不制作骨架配套动画和挂点 Lua。\n"
                 + "单原骨架：VPK 骨架转为一套 HD2 骨架，全量生成配套动画，不生成挂点 Lua。\n"
-                + (allowDual ? "双骨架 + Lua：生成配套动画及挂点修正 Lua，当前挂点修正性能未优化。\n" : string.Empty)
                 + "取消：中止本次导入。",
             TextWrapping = TextWrapping.Wrap,
         });
         var choices = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
-        foreach (var route in AvailableImportRoutes(allowDual))
+        foreach (var route in AvailableImportRoutes)
         {
             var (name, text) = route switch
             {
-                VpkImportRoute.DualSkeletonWithLua => ("DualSkeletonImport", "是，制作双骨架护甲+lua（性能未优化）"),
                 VpkImportRoute.SingleSkeleton => ("SingleSkeletonImport", "是，制作单原骨架护甲"),
                 _ => ("OriginalFormatImport", "否，原版格式导入"),
             };
-            var button = new Button { Name = name, Content = text, IsDefault = route == (allowDual ? VpkImportRoute.DualSkeletonWithLua : VpkImportRoute.SingleSkeleton),
+            var button = new Button { Name = name, Content = text, IsDefault = route == VpkImportRoute.SingleSkeleton,
                 MinHeight = 34, Margin = new Thickness(0, 4, 0, 4) };
             button.Click += (_, _) => selected?.Invoke(route);
             choices.Children.Add(button);
@@ -107,10 +114,7 @@ internal static class VpkChoicePrompt
         return panel;
     }
 
-    internal static Task<VpkImportRoute?> ShowImportRoutesAsync(string model, CancellationToken cancellationToken)
-        => ShowImportRoutesWithDualAsync(model, SettingsService.GetEnableDualSkeletonAnimationVersion(), cancellationToken);
-
-    internal static async Task<VpkImportRoute?> ShowImportRoutesWithDualAsync(string model, bool allowDual, CancellationToken cancellationToken)
+    internal static async Task<VpkImportRoute?> ShowImportRoutesAsync(string model, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         return await Application.Current.Dispatcher.InvokeAsync(() =>
@@ -121,7 +125,7 @@ internal static class VpkChoicePrompt
             var window = new Window { Title = "导入 VPK 模型格式", Width = 620, SizeToContent = SizeToContent.Height,
                 ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 ShowInTaskbar = false, Owner = owner?.IsVisible == true ? owner : null };
-            window.Content = BuildImportRoutesPanel(model, allowDual, route => { result = route; window.DialogResult = true; });
+            window.Content = BuildImportRoutesPanel(model, route => { result = route; window.DialogResult = true; });
             using var registration = cancellationToken.Register(() => window.Dispatcher.BeginInvoke(new Action(window.Close)));
             window.ShowDialog();
             return result;

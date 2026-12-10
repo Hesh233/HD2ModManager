@@ -81,6 +81,50 @@ internal sealed record VpkRekeyResult(
 /// </summary>
 internal static class CliVpkRekey
 {
+    /// <summary>
+    /// 同部位来源 Unit 的选择：先精确身形，再来源通用(<c>Any</c>)，最后单候选兜底。
+    /// <para>
+    /// <b>目标只有通用格时的额外一档：</b>来源把同一块几何按健壮/纤细拆成了多个 Unit，
+    /// 而目标护甲只有 <c>Any</c> 一格（例如 TG-8“神枪手”的手臂）。旧逻辑在这里返回 null，
+    /// 于是四只手臂整份不写出去、原版又被隐藏——进游戏就是"身体和手臂透明"。
+    /// 允许折叠的前提是这些候选的 <see cref="EquipmentUnitPart.GeometrySignature"/> 完全一致
+    /// （section 指纹相同，即同一套几何），签名不同就是两套真几何，仍然不猜、保留提示。
+    /// </para>
+    /// </summary>
+    /// <param name="allowAnyFallback">
+    /// 目标该 (部位, 层) 是否已有具体身形格可用。已有 <c>Stocky</c>/<c>Slim</c> 格时不再往
+    /// <c>Any</c> 再写一份，否则同一块几何会同时挂在两个目标 Unit 上。
+    /// </param>
+    internal static EquipmentUnitPart? MatchSourceBody(IReadOnlyList<EquipmentUnitPart> parts, EquipmentUnitPart target,
+        bool allowAnyFallback = true)
+    {
+        var candidates = parts.Where(p => p.PartKind == target.PartKind).ToArray();
+        return candidates.FirstOrDefault(p => p.BodyVariant == target.BodyVariant)
+            ?? candidates.FirstOrDefault(p => p.BodyVariant == UnitMeshBodyVariant.Any)
+            // Preserve legacy single-source fallback. Multiple distinct variants cannot represent an Any target by guessing.
+            ?? (candidates.Length == 1 ? candidates[0] : null)
+            // Target-only-Any cell: collapse interchangeable variants, never distinct geometry.
+            ?? (target.BodyVariant == UnitMeshBodyVariant.Any && allowAnyFallback && Interchangeable(candidates)
+                ? candidates.OrderBy(p => VariantPreferenceRank(p.BodyVariant)).ThenBy(p => p.UnitAssetKey.FileId).First()
+                : null);
+    }
+
+    private static bool Interchangeable(IReadOnlyList<EquipmentUnitPart> candidates)
+    {
+        if (candidates.Count < 2) return false;
+        var signature = candidates[0].GeometrySignature;
+        if (string.IsNullOrWhiteSpace(signature)) return false;
+        return candidates.All(part => string.Equals(part.GeometrySignature, signature, StringComparison.Ordinal));
+    }
+
+    private static int VariantPreferenceRank(UnitMeshBodyVariant variant) => variant switch
+    {
+        UnitMeshBodyVariant.Slim => 0,
+        UnitMeshBodyVariant.Stocky => 1,
+        UnitMeshBodyVariant.Any => 2,
+        _ => 3,
+    };
+
 	/// <summary>默认目标：RE-2310「荣誉卫队」。护甲与头盔分属两个归档，所以是两个 id。</summary>
 	public static readonly IReadOnlyList<string> DefaultTargetArchiveIds = ["d923906f8b815987", "b4d15b145b3f7677"];
 
@@ -613,7 +657,15 @@ internal static class CliVpkRekey
 				BodyVariantOf(unit.BodyType),
 				SemanticName: unit.Slot,
 				Confidence: 100,
-				SharedArchiveIds: []) { PieceType = unit.PieceType });
+				SharedArchiveIds: [])
+			{
+				PieceType = unit.PieceType,
+				// Sorted section fingerprints: identity of the geometry, not of the body variant.
+				// Stocky/Slim copies of the same mesh share this even when palette bytes differ.
+				GeometrySignature = unit.Sections.Count == 0
+					? null
+					: string.Join("|", unit.Sections.Select(section => section.Fingerprint).Order(StringComparer.Ordinal)),
+			});
 		}
 
 		if (parts.Count == 0)
@@ -693,6 +745,7 @@ internal static class CliVpkRekey
 				&& target.ArchiveId.Equals(merge.ArmourArchiveId, StringComparison.OrdinalIgnoreCase);
 
 			var fallbackNotedKinds = new HashSet<UnitMeshPartKind>();
+			var variantFallbackNotedKinds = new HashSet<UnitMeshPartKind>();
 
 			// **每个部位落在哪一层**：按 Undergarment → Armor → Accessory 的顺序找，
 			// 命中第一个"这件护甲真有 Unit"的层。命中之后，同部位**更高层**的 Unit 全部隐藏。
@@ -719,6 +772,13 @@ internal static class CliVpkRekey
 					carrierLayerByKind[part.PartKind] = part.Layer;
 				}
 			}
+
+			// 目标该 (部位, 层) 是否本来就有具体身形格。有的话 Any 格是**另一个**物理 Unit，
+			// 不能再往里写一份同样的几何（会让模型在同一位置画两遍）。
+			var concreteCellExists = new HashSet<(UnitMeshPartKind, UnitMeshPartLayer)>();
+			foreach (var candidatePart in target.Parts)
+				if (candidatePart.BodyVariant != UnitMeshBodyVariant.Any)
+					concreteCellExists.Add((candidatePart.PartKind, candidatePart.Layer));
 
 			foreach (var part in target.Parts)
 			{
@@ -747,7 +807,15 @@ internal static class CliVpkRekey
 				else
 				{
 					wanted = carries;
-					matched = carries ? source.Parts.FirstOrDefault(candidate => candidate.PartKind == part.PartKind) : null;
+					// Patch models can have genuinely different slim/stocky geometry. The old
+                    // seven-Any-unit VPK path is unchanged; never pick Slim merely because it appears first.
+                    // An Any target cell only accepts a variant source when every candidate has the
+                    // same section signature (see MatchSourceBody), and only if the target has no
+                    // concrete variant cell that already carries this part.
+                    matched = carries
+						? MatchSourceBody(source.Parts, part,
+							allowAnyFallback: !concreteCellExists.Contains((part.PartKind, part.Layer)))
+						: null;
 					// 头已经搬进护甲套件：目标那边的 Helmet 件不该再吃掉它（否则一个来源 Unit 落两处）。
 					if (merge is not null && matched?.PartKind == UnitMeshPartKind.Helmet)
 						matched = null;
@@ -759,6 +827,13 @@ internal static class CliVpkRekey
 					if (wanted)
 					{
 						var note = $"{part.PartKind}/{part.Layer}/{part.BodyVariant} 没有对应来源 Unit，将走隐藏。";
+						// 通用格拿不到来源时，把"为什么不能折叠"说清楚：来源各身形几何不同，猜哪个都是错的。
+						if (part.BodyVariant == UnitMeshBodyVariant.Any)
+						{
+							var variants = source.Parts.Where(candidate => candidate.PartKind == part.PartKind).ToArray();
+							if (variants.Length > 1 && !Interchangeable(variants))
+								note += "（来源按身形拆成了不同几何，section 不一致，不能折叠进通用格）";
+						}
 						if (!notes.Contains(note)) notes.Add(note);
 					}
 
@@ -773,6 +848,14 @@ internal static class CliVpkRekey
 				{
 					notes.Add($"{target.DisplayName} 的 {part.PartKind} 由 {part.Layer} 层承载来源 Unit"
 						+ "（外层优先：内层会被外层护甲件的剔除代理按深度挡掉）。");
+				}
+				// 通用格折叠要留痕：写进去的是哪个身形的来源、为什么可以这么写。
+				if (part.BodyVariant == UnitMeshBodyVariant.Any && matched.BodyVariant != UnitMeshBodyVariant.Any
+					&& variantFallbackNotedKinds.Add(part.PartKind))
+				{
+					notes.Add($"{target.DisplayName} 的 {part.PartKind} 只有通用 Unit；来源 {matched.BodyVariant}"
+						+ " 与同部位其他身形的 section 一致，按它写入（来源 Unit 0x"
+						+ $"{matched.UnitAssetKey.FileId:x16}）。");
 				}
 
 				var reason = isMergedTorso
@@ -825,10 +908,19 @@ internal static class CliVpkRekey
 		var mappedSourceIds = mappings
 			.Select(mapping => mapping.Source!.UnitAssetKey.FileId)
 			.ToHashSet();
+		// 几何完全相同的兄弟身形（如 Slim 与 Stocky 是同一套 section）折叠进了同一个通用格时，
+		// 没被选中的那一份并不"消失"——同一套几何已经写进去了，别让日志吓人。
+		var mappedSignatures = mappings
+			.Where(mapping => !string.IsNullOrWhiteSpace(mapping.Source!.GeometrySignature))
+			.Select(mapping => (mapping.Source!.PartKind, mapping.Source!.GeometrySignature!))
+			.ToHashSet();
 		var targetNames = string.Join("、", targets.Select(target => target.DisplayName).Distinct(StringComparer.Ordinal));
 		foreach (var sourcePart in source.Parts)
 		{
 			if (mappedSourceIds.Contains(sourcePart.UnitAssetKey.FileId))
+				continue;
+			if (!string.IsNullOrWhiteSpace(sourcePart.GeometrySignature)
+				&& mappedSignatures.Contains((sourcePart.PartKind, sourcePart.GeometrySignature!)))
 				continue;
 
 			var note = $"{targetNames} 上找不到 {sourcePart.PartKind} 的落点："

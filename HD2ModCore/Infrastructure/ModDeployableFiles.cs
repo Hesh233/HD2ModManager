@@ -40,6 +40,8 @@ public static class ModDeployableFiles
 		ArgumentException.ThrowIfNullOrWhiteSpace(nodeDirectory);
 		ArgumentNullException.ThrowIfNull(parser);
 
+		if (NativeFirstArmorMode.AppliesTo(nodeDirectory))
+			return NativeFirstArmorMode.Resolve(nodeDirectory, parser);
 		var overwrite = ModNodePayloadLayout.GetOverwriteDirectory(nodeDirectory);
 
 		// ① 生效层是**管理器物化过的**（有归属标记）且确实读得出来 ⇒ 它就是全部，不再看别的层。

@@ -58,16 +58,80 @@
       "name": "__init__.py"
     },
     {
-      "sha256": "1BD4A1143FE32476FA421EA4CF7A498FEED373DA6E249886933ABEF683DB63AA",
-      "name": "main.py"
+      "sha256": "FB5D4035B400EED521649C5F30282EEE6D0E883FEDC14470E38619D655B1C473",
+      "name": "archive.py"
+    },
+    {
+      "sha256": "0BF5C450906F20DFA9936CE81D8F329A531B5313B6CDE0A1B0B50204F7034D53",
+      "name": "attachment-fix.json"
+    },
+    {
+      "name": "attachment_repair_policy.json",
+      "sha256": "8FA40E713ABDEADF7BC08DD7FE657046E587C7939132F16B7209A9AD0B7F47F2"
+    },
+    {
+      "name": "attachment_repair_profile.py",
+      "sha256": "E44B76A166FF723F467B51E0E21A5C07A6B03E8679DE641964C4FF1CFBA69F5D"
+    },
+    {
+      "sha256": "AD397703E0BA987DAC6B285F975EC15C5BB601264A9255521037B0100D798677",
+      "name": "attachment_skeleton.py"
+    },
+    {
+      "sha256": "6D3F941AE044016A34C5DC1BBC6C512CD56734EFD429B2C4A28D037F634961C2",
+      "name": "batch.py"
+    },
+    {
+      "sha256": "F1F9B1D84EA87F76860C526827BB11C0F8AC8F7658DCEBE70A97257C974C1B19",
+      "name": "binary.py"
+    },
+    {
+      "sha256": "B3607F61404A4A617E23AC0C0146E921018C2B2B71E97C84642F124E037118BE",
+      "name": "blink-recipes/6a624462f81aa8848f5cd27d08d0a4c6c2e1b643295772b8a7d68bb8208bab59.json"
     },
     {
       "sha256": "2FD26E5BA995FAB6F191C766DB7CEDAE579BDC3BC794B0DD86206446B6A33C4D",
       "name": "cli.py"
     },
     {
-      "sha256": "CA8CD446B3F24834A449EF23BFAD57B96E8E139C90DACB066F8A765BBE02A421",
-      "name": "native_skeleton.py"
+      "sha256": "B502E6DB489443ED5114126BC51A429CB023DA3AE138E8F9DA277F9E2C069F63",
+      "name": "config.toml"
+    },
+    {
+      "sha256": "2105525FD5BB77D22844B6A251F829BF94AF387CEF78B79F4BD7C2F64C8746F2",
+      "name": "constants.py"
+    },
+    {
+      "sha256": "DDDB36C827251C110FFD0A4A9C8AE980AF5CA321723847B3A3BA3DEE870E9311",
+      "name": "eyelid_binding.py"
+    },
+    {
+      "sha256": "FCABA3565CB720FA51F515AD2FFED24B31F21A96E08657E91C5C696F5B026D37",
+      "name": "formats.py"
+    },
+    {
+      "name": "independent_animation.py",
+      "sha256": "A207528EEAD20F19B3E94121D3C23D9D602D5D7288A23DF057BF8C8C2A710DF4"
+    },
+    {
+      "name": "independent_profile_workflow.py",
+      "sha256": "1D3BE5B7D82D39FC8CCFE76452F34DB351D88D640E813A37ABB3FF943BBCEED3"
+    },
+    {
+      "sha256": "79F8540A94C103A1323BB4695B88628C018DFA0981733539CA69B30719E43E33",
+      "name": "main.py"
+    },
+    {
+      "sha256": "49638C4FCF0E0BB2B9F61A56BA0EC515DDE6CA7418750E1A549E10089B4049DA",
+      "name": "math3d.py"
+    },
+    {
+      "sha256": "A12F8E06DB3300C52E2B917D78993A480210EE53C97F6B8571CDD8F78C9D14A0",
+      "name": "mdl_blink.py"
+    },
+    {
+      "sha256": "49F99ABCE4F9890AF92076BF2BF89618FD0979C80AC0017C12EA3784D24D6E89",
+      "name": "motion_skeleton.py"
     },
     {
       "sha256": "F0E854A01589373F1EF07C55A178E9FAFC8E52B96482DD6F7814EB3158007E02",
@@ -78,84 +142,104 @@
       "name": "native_arm_reference.py"
     },
     {
-      "sha256": "AD397703E0BA987DAC6B285F975EC15C5BB601264A9255521037B0100D798677",
-      "name": "attachment_skeleton.py"
+      "sha256": "182A1C456F10586D626D110360101125986C2DE98B3E795B054EBB4F68BC5046",
+      "name": "native_config.py"
     },
     {
-      "sha256": "0BF5C450906F20DFA9936CE81D8F329A531B5313B6CDE0A1B0B50204F7034D53",
-      "name": "attachment-fix.json"
+      "sha256": "CA8CD446B3F24834A449EF23BFAD57B96E8E139C90DACB066F8A765BBE02A421",
+      "name": "native_skeleton.py"
     },
     {
-      "sha256": "3506ca59f9730e912391fb2d66d3cabb96d68d88999aff05ff33a731aeaa0bbb",
-      "name": "single_skeleton.py"
+      "sha256": "A488398101D9904995E6C8215474CF5D7632262F95F6BA2A29B6E01CCC2448C2",
+      "name": "offline_blink.py"
     },
     {
       "sha256": "041EDB78715A9706B3185151F7DEE32B45753BDD0346058FBCEC5E1ECB598AEF",
       "name": "playback_reference.py"
     },
     {
-      "sha256": "182A1C456F10586D626D110360101125986C2DE98B3E795B054EBB4F68BC5046",
-      "name": "native_config.py"
+      "name": "primary_skeleton.py",
+      "sha256": "4C3AC4619FA079DED7AEF7C14FCB04B5C2D3AAFDB7D21863C84BC1AB39D19313"
     },
     {
-      "sha256": "49F99ABCE4F9890AF92076BF2BF89618FD0979C80AC0017C12EA3784D24D6E89",
-      "name": "motion_skeleton.py"
-    },
-    {
-      "sha256": "FB5D4035B400EED521649C5F30282EEE6D0E883FEDC14470E38619D655B1C473",
-      "name": "archive.py"
-    },
-    {
-      "sha256": "6d3f941ae044016a34c5dc1bbc6c512cd56734efd429b2c4a28d037f634961c2",
-      "name": "batch.py"
-    },
-    {
-      "sha256": "F1F9B1D84EA87F76860C526827BB11C0F8AC8F7658DCEBE70A97257C974C1B19",
-      "name": "binary.py"
-    },
-    {
-      "sha256": "2105525FD5BB77D22844B6A251F829BF94AF387CEF78B79F4BD7C2F64C8746F2",
-      "name": "constants.py"
-    },
-    {
-      "sha256": "FCABA3565CB720FA51F515AD2FFED24B31F21A96E08657E91C5C696F5B026D37",
-      "name": "formats.py"
-    },
-    {
-      "sha256": "49638C4FCF0E0BB2B9F61A56BA0EC515DDE6CA7418750E1A549E10089B4049DA",
-      "name": "math3d.py"
-    },
-    {
-      "sha256": "26c8f7d89e9cabc7eb1518a75c30c5fdbafb96c90b3fb42e98e2b18ebd7b915a",
+      "sha256": "D4CF1ABE4D27220B9CC94D3C911A3F6A913FAB8725075778AA124D6C94EF53D5",
       "name": "processor.py"
     },
     {
-      "sha256": "80D1736C80DB8A28B22DD1EF9A0771BD572DAA451FFEA2FD702B642310C9DBF8",
-      "name": "weapon_grip_targets.json"
+      "name": "r17_delivery_sync.py",
+      "sha256": "18DAB3E1D7382DFF741CDAD1547F7C5C57FCE182D692FFD5465147DE99206BAD"
     },
     {
-      "sha256": "FF64A88D7A0C786F600A3382DB7CFEC66A71B0C30E62B755EB2ABD9CA413CED6",
-      "name": "config.toml"
+      "name": "r18_config_sync.py",
+      "sha256": "BAE32D74252545ABCB68A71173ABC0EC4B1E331DCF584F1CAC42225D81BD060A"
     },
     {
-      "name": "single_animation_compaction.py",
-      "sha256": "3AE0BD6EA54B9829F499A83710036C4739239E8FC5DD589E27F528DBD7DB4541"
+      "name": "runtime-lua/armor_animation_asset_gate.lua",
+      "sha256": "F10A91EB6C955F9EA2B87817E6E4CF4E131EB3BD57125D7416BC2559DC92997D"
     },
     {
-      "name": "attachment_repair_profile.py",
-      "sha256": "E44B76A166FF723F467B51E0E21A5C07A6B03E8679DE641964C4FF1CFBA69F5D"
+      "name": "runtime-lua/armor_animation_auto.lua",
+      "sha256": "0B3A9EE502D92D9DD507D7FE0045E65CA43FB955F333CF9B02CFD86FA8AAB8B6"
     },
     {
-      "name": "attachment_repair_policy.json",
-      "sha256": "8FA40E713ABDEADF7BC08DD7FE657046E587C7939132F16B7209A9AD0B7F47F2"
+      "name": "runtime-lua/armor_animation_auto_entry.lua",
+      "sha256": "7C9C646AB5B86ED338635C5C9797236091A26116318479A20930D4D5333E36AF"
+    },
+    {
+      "name": "runtime-lua/armor_animation_r10_combined.lua",
+      "sha256": "CE1897B5203BBC3B8C548CCEB59B44AA4E7F8E30B7DC733B5547260DEBFE4CA5"
+    },
+    {
+      "name": "runtime-lua/armor_animation_registry.lua",
+      "sha256": "06182D45A74E9F9D0AA29D6E37B258070F64BC931634941E19B8738885B3C058"
     },
     {
       "name": "runtime_companions.py",
       "sha256": "89ADDA90E3E0BF46FBCA8F4CF2C3993113D6E72AE047B8A6BF0E288FBC037904"
     },
     {
+      "name": "single_animation_compaction.py",
+      "sha256": "3AE0BD6EA54B9829F499A83710036C4739239E8FC5DD589E27F528DBD7DB4541"
+    },
+    {
+      "sha256": "A9335F7E4BAE6FAA6824B83E5AF0621DA36C810D1D3540AD88F2FC434712308E",
+      "name": "single_skeleton.py"
+    },
+    {
+      "name": "skeleton-lua/r15-physical.lua",
+      "sha256": "20C8D9990FC1E6CA4BBCB932AD6ADEAFD812E6D6878FEDA611C0CA2F88F59DC0"
+    },
+    {
+      "name": "skeleton-lua/r17-physical.lua",
+      "sha256": "D2351E6BF019AEDDF38607E1F06FB3B625420339C2DBC74FA1BCB0C6D1076DA3"
+    },
+    {
+      "sha256": "01F6AD48E52D1A93347941A303F1D3713D38907313A3DD7650B77EE8B3CE6890",
+      "name": "studio-blink-test01.json"
+    },
+    {
+      "sha256": "3DC06211514962D493D1A82F0F7EEB4F633CCCE273F4529D9F77518F801FB6DD",
+      "name": "studio_blink.py"
+    },
+    {
       "name": "test_single_leg_ik.py",
-      "sha256": "98e4d98bc5a36a9362f3e1adec7c60dca95de87dd3b8118a4f3fe92b8f55344e"
+      "sha256": "7BE17F72CB76FC4CE4E00A9C11A1A3A7B3069168FD35F588C90C0DE5A4D80DB4"
+    },
+    {
+      "name": "upload_animation.py",
+      "sha256": "5363D1745414FDBEF231698D7BEA0BF23FFAF6C18A9833B4758DA7C3F1CA12A3"
+    },
+    {
+      "sha256": "80D1736C80DB8A28B22DD1EF9A0771BD572DAA451FFEA2FD702B642310C9DBF8",
+      "name": "weapon_grip_targets.json"
+    },
+    {
+      "sha256": "C134B07780144180897B06E0D88ED388BADF1128E537749031D87D4D8A4241A0",
+      "name": "skeleton_version_repair.py"
+    },
+    {
+      "sha256": "8F536D97CCCE8C80CF1842BE8E00DA9AC2CEBFF03F27A9B2B66AB23EBD30FF02",
+      "name": "skeleton-version-map.json"
     }
   ],
   "singleOutputEncodingProfile": "single-constant-float-boundary2-v1",
@@ -185,7 +269,7 @@
   "physicsSourceFiles": [
     {
       "name": "physbone_compat.lua",
-      "sha256": "ee150fafe26e175caaa9c0ecee115876a47132e95a22dc64191bed0b7f8bb215"
+      "sha256": "37974c1fb866fbcc6b525e0a23461c677ea3f0089473f6d952f492480e80c034"
     },
     {
       "name": "physbone_runtime.lua",
@@ -201,7 +285,7 @@
     },
     {
       "name": "physbone_routes.lua",
-      "sha256": "181178d92b05f16470b5d4aa722030eec9bde8c25acd25a856eff91231117a39"
+      "sha256": "6490ed005db92d4dd89be2633a3174ecb1a7b97bbf37790cb06ad842cff6c844"
     }
   ],
   "acceptedTest16BreastFix": {
@@ -222,11 +306,12 @@
     "diagnosticsDefaultEnabled": false,
     "modelsOrAnimationsRebuilt": false
   },
-  "singleLegIkRevision": "single-leg-bind-pole-soft-reach-r1",
+  "singleLegIkRevision": "single-leg-clip-startup-hinge-continuity-r4",
+  "singleLegIkStartupPolicy": "first-reliable-pre-ik-bend-hemisphere-v1",
   "singleLegIkSoftReachRatio": 0.015,
   "singleLegIkBindPolicy": "actual-model-thigh-local-v1",
   "singleLegIkStatus": "pending-game-test",
-  "singleLegIkUpdatedUtc": "2026-11-16T10:59:11.071802+00:00",
+  "singleLegIkUpdatedUtc": "2026-11-26T18:13:53.864992+00:00",
   "physicsSinglePolicy": "single-v3-master-b78e63e",
   "physicsSingleUpstreamRuntimeVersion": "2.1.45",
   "physicsLegacySkeletonRuntimeVersion": "2.3.6",
@@ -234,5 +319,138 @@
   "physicsSingleNamespaceProfileResources": 25,
   "skeletonRepairVersion": "1.01",
   "skeletonRepairPhysicsRuntimeVersion": "2.3.21",
-  "skeletonRepairPhysicsCompatVersion": "1.3.13"
+  "skeletonRepairPhysicsCompatVersion": "1.3.13",
+  "singleLegIkPlaneTrustPolicy": "held-under-3deg-smooth-to-15deg-r2",
+  "singleLegIkContinuityPolicy": "input-and-solved-flex-smooth-15-to-30deg-v1",
+  "singleIndependentResourceContract": "independent-animation-extra-fsm-v1",
+  "singleOriginalResourceOverrides": 0,
+  "singleIndependentImportRevision": "independent-managed-r10-registry-r2",
+  "singleIndependentRouterModule": "mods/hd2modmanager/physbone",
+  "singleConsumerFileNaming": "archive-local-contiguous-v1",
+  "singleFullBuildIndependentDefault": true,
+  "singleCompactionExecutor": "process-bounded-ordered-v1",
+  "singleManagedRegistryStatus": "CANDIDATE_FOR_USER_TEST",
+  "singleManagedRouterVersion": "1.7.1-test.r10-profile-registry",
+  "singleManagedPhysicsVersion": "2.3.21-test.r10-route-rollback",
+  "singleManagedRuntimeTemplateSha256": "ce1897b5203bbc3b8c548cceb59b44aa4e7f8e30b7dc733b5547260debfe4ca5",
+  "singleWorkflowRevision": "manager-independent-model-profile-sync-r2",
+  "singleSkeletonAlignmentPolicy": "helmet-armor-world-positions-native-fingers-r2",
+  "singleSkeletonAlignmentReference": "authoritative-helmet-unit-armor-or-undergarment-v1",
+  "singleSkeletonAlignmentStatus": "PENDING_USER_TEST",
+  "singleWorkflowStatus": "PENDING_USER_TEST",
+  "singleNativeFingerAlignmentPolicy": "helmet-mcp-native-phalanx-directions-r2",
+  "acceptedChefPhysicsCompanion": {
+    "revision": "R24",
+    "status": "USER_ACCEPTED_R24_CHEF",
+    "date": "2026-11-25",
+    "versions": {
+      "physical": "2.3.22-release",
+      "vrd": "2.3.21-test.r18-config-split",
+      "avatar": "1.7.4-release"
+    },
+    "zipSha256": "8071426573fc6bf3bf562ce274f595bef45503d97811f401915e3cf345328820",
+    "sourceSelection": "accepted-r24-physics-runtime",
+    "genericCoreSolverMathChanged": false,
+    "completePackageExport": true,
+    "acceptedLuaBytesPreserved": true,
+    "sourceReleaseSha256": "dc799f443758cfdbff03b2505babcf87137abdf916d95d181b684d2c2c3a9d5c"
+  },
+  "physicsSourceSelection": "managed-r27-physics-runtime",
+  "patchSkeletonConversionFix": {
+    "date": "2026-11-25",
+    "revision": "native-customization-userdata-and-import-groups-r1",
+    "status": "CODE_FIXED_PENDING_USER_GAME_TEST",
+    "sourceZipSha256": "6afc10bbd51bdd471759289a98bbaecaf4c8c3b111b670b4e8ca35902276d6e3",
+    "userDataPolicy": "native-type8-string3-next-relative-root-plus4-nul4-align16-v1",
+    "nativeHipToken": "Hip",
+    "postNormalizationPatchGroups": true,
+    "gameTested": false,
+    "automaticRebakeOrDeployment": false,
+    "changedAssemblies": [
+      {
+        "name": "HD2ModCore.dll",
+        "after": "9352abbd5806dc902cc2486eaa9f304f12d3d14e317c6727efac1dd720c59ec1"
+      },
+      {
+        "name": "HD2ModAdaptation.dll",
+        "after": "29e0e0575f3170fec96bad8a9a5ce8556a599352c02408f79a720dcb15e36a1a"
+      }
+    ],
+    "frozenCoreResourceCount": 43
+  },
+  "patchSourceNodeIndexFix": {
+    "date": "2026-11-25",
+    "revision": "patch-single-source-node-indices-r1",
+    "policy": "source-node-index-prefix-shared-bind-by-hash-native-missing-append-v1",
+    "status": "SOURCE_INDEX_CONTRACT_RETAINED_PREVIOUS_PACKAGE_USER_REJECTED_ARMORY_CRASH",
+    "maxNodeCount": 65535,
+    "rootSentinel": 65535,
+    "selectionByModelOrResourceId": false,
+    "modifiedLua": false,
+    "skeletonRoutingUserFeedback": "NORMAL_ON_R20_UNRELATED_TO_R21",
+    "bodyRenderingBeforeFix": "USER_REPORTED_STILL_ABNORMAL_AFTER_PREVIOUS_FIX",
+    "gameTested": false,
+    "adaptationSha256": "2b16d7d8132cfc1f0715d00ec307ff49f06e9a20647b2d79bf35b78ec214108f",
+    "userFeedbackDate": "2026-11-25"
+  },
+  "patchTransformEntryAbiFix": {
+    "date": "2026-11-25",
+    "revision": "native-dense-transform-entry-increment-r1",
+    "status": "USER_ACCEPTED_CONVERSION3_GAME_TEST",
+    "policy": "dense-transform-first-entry-zero-following-one-absolute-parent-source-prefix-v1",
+    "firstEntryIncrement": 0,
+    "followingEntryIncrement": 1,
+    "fieldBits": 16,
+    "maxNodeCount": 65535,
+    "independentActualSerializationGate": true,
+    "completeTableCountsChecked": true,
+    "emptyTransformTableAllowed": true,
+    "sourceNodeIndicesPreserved": true,
+    "selectionByModelOrResourceId": false,
+    "modifiedLua": false,
+    "beforeAdaptationSha256": "2b16d7d8132cfc1f0715d00ec307ff49f06e9a20647b2d79bf35b78ec214108f",
+    "adaptationSha256": "e746ee7e185769776041c64b47558de0344a7b47bc070d91a27b6d14a5dcfe89",
+    "coreSha256Preserved": "9352abbd5806dc902cc2486eaa9f304f12d3d14e317c6727efac1dd720c59ec1",
+    "frozenCoreResourceCount": 43,
+    "targetedRegressionTests": 74,
+    "redCases": 23,
+    "redFailures": 13,
+    "isolatedModelUnits": 11,
+    "previousSourceIndexPackageUserFeedback": "ARMORY_CRASH_AFTER_REPACK_REMOVAL_RESTORES_NORMAL",
+    "dumpEvidence": "0xc0000005 read 0x50; native consumer instruction not symbolicated",
+    "gameTested": true,
+    "automaticModelLibraryRewrite": false,
+    "automaticAnimationRebakeOrDeployment": false,
+    "acceptedByUser": true,
+    "userFeedback": "验收通过",
+    "acceptedDate": "2026-11-25",
+    "gameTestedByAgent": false,
+    "acceptanceScope": "user confirmed conversion3 armory/render/packaging; not all models"
+  },
+  "settingsLuaModePolicy": "external-or-off-no-exclusive-boot-v1",
+  "managerFormalRelease": {
+    "date": "2026-11-25",
+    "revision": "accepted-transform-entry-r24-external-ui-v1",
+    "status": "USER_ACCEPTED_CONVERSION_FORMAT_WITH_R24_CHEF",
+    "assemblies": {
+      "HD2ModCore.dll": "360be6363e5ddfadd25628408ea0b8054d8a7ba9c5243b929bff278ee8a0bfb6",
+      "HD2ModManager.dll": "f1873a344e95979ef0e376bff93a9882b18d710f73f8dd15cf9e80bc09119ca3",
+      "HD2ModAdaptation.dll": "e746ee7e185769776041c64b47558de0344a7b47bc070d91a27b6d14a5dcfe89"
+    },
+    "userConfigSha256": "ff64a88d7a0c786f600a3382db7cfec66a71b0c30e62b755eb2abd9ca413ced6",
+    "physicsBundleSha256": "8071426573fc6bf3bf562ce274f595bef45503d97811f401915e3cf345328820",
+    "bootOptionsRemoved": true,
+    "defaultModes": "off",
+    "genericCoreSolverMathChanged": false,
+    "userModelLibraryChanged": false,
+    "automaticGameDeployment": false
+  },
+  "managedChefPhysicsCompanion": {
+    "kind": "managed-r27-physics-runtime",
+    "runtimeVersion": "2.3.27-release.noscan.1",
+    "zipSha256": "2fa199bb5e77d634b45aa1daee46cf976d06af4ba812fb72dc455da9d3944f08",
+    "releaseSha256": "25c81c534bb9c4828c2b789e4d72831358c3294595ee343832bbd60d53fa598a",
+    "deploymentProtocol": "HD2-R27-DEPLOYMENT-V1"
+  },
+  "skeletonVersionRepairRevision": "legacy-90-to-native-91-v1-20261209"
 }

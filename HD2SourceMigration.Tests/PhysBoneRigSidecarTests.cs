@@ -61,7 +61,7 @@ public sealed class PhysBoneRigSidecarTests
 			PhysBoneRigSidecar.Write(directory.FullName,[fact],null);
 			Assert.True((await PhysBoneContainerEmbedder.EmbedAsync(null,directory.FullName)).Embedded);
 			var first=File.ReadAllBytes(patch+".gpu_resources");
-			PhysBoneRigSidecar.Write(directory.FullName,PhysBoneRigSidecar.ForNativeSkeleton([fact],1.2),null);
+			PhysBoneRigSidecar.Write(directory.FullName,PhysBoneRigSidecar.ScaleLinearParameters([fact],1.2),null);
 			var updated=await PhysBoneContainerEmbedder.EmbedAsync(null,directory.FullName);
 			Assert.Equal(1,updated.PatchCount);
 			var second=File.ReadAllBytes(patch+".gpu_resources");
@@ -74,10 +74,12 @@ public sealed class PhysBoneRigSidecarTests
 	}
 
 	[Fact]
-	public void NativeScaleMatchesMeshUnitsAndPreservesSpringFrequencyAndAnchors()
+	public void LinearParametersFollowMeshUnitsAndKeepSpringFrequency()
 	{
+		// 原「native 路线 0.75 英寸 → 米」的换算现在只有 ScaleLinearParameters 一处在做，
+		// 断言保持同一口径：长度/末端质量按 0.0254×倍率，角度与刚度不动。
 		var original=Fact(72,"hair","ValveBiped.Bip01_Head1");
-		var fact=PhysBoneRigSidecar.ForNativeSkeleton([original],1.2).Single();
+		var fact=PhysBoneRigSidecar.ScaleLinearParameters([original],1.2/.75).Single();
 		Assert.Equal(original.ParentName,fact.ParentName);
 		Assert.Equal(original.Parameters.Length*.0254*1.2,fact.Parameters.Length*.01905,6);
 		Assert.Equal(original.Parameters.TipMass*.0254*1.2,fact.Parameters.TipMass*.01905,6);

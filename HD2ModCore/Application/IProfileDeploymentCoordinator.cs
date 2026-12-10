@@ -8,6 +8,7 @@ public interface IProfileDeploymentCoordinator : IAsyncDisposable
 	ProfileDeploymentStatus Status { get; }
 	event EventHandler<ProfileDeploymentStatus>? StatusChanged;
 	void NotifyActiveProfileChanged();
+	IDisposable BeginBulkUpdate();
 	Task<ProfileDeploymentStatus> FlushAsync(CancellationToken cancellationToken = default);
 	Task DeactivateAsync(CancellationToken cancellationToken = default);
 }

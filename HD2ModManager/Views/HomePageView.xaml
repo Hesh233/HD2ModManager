@@ -110,7 +110,7 @@
 
                     <TextBlock Text="高级功能" Style="{StaticResource HelpSectionTitle}"/>
                     <TextBlock Text="游戏更新后我的 Mod 全都坏掉了！" Style="{StaticResource HelpSubsectionTitle}"/>
-                    <TextBlock Text="• 点击主页启动游戏上面的“检测并修复过时 Mod”按钮。它会检测并尝试修好现在 Mod 库中存储的所有 Mod，虽然不一定能全部修好，但替换护甲的 Mod 大概率能修好，试试看吧，万一呢？" Style="{StaticResource HelpParagraph}"/>
+                    <TextBlock Text="• 批量“检测并修复过时 Mod”入口已隐藏（游戏更新后批量改写 Patch 风险较高）。请逐个修复：进入 Mod 详情页点击“重构 patch”，再按下一行的方法输出或自动导入。" Style="{StaticResource HelpParagraph}"/>
                     <TextBlock Text="• 找到你认为坏掉的 Mod，进入它的 Mod 详情：直接右键条目，或点击条目右侧的圆圈感叹号按钮。在详情按钮卡片中点击“重构 patch”，并在弹出的底栏中选择输出位置；或直接勾选“自动导入到 Mod 库并替换当前 Mod”，随后点击“生成”。" Style="{StaticResource HelpParagraph}"/>
 
                     <TextBlock Text="我有一个特别好看的 Mod，但是它替换的是个重甲！重甲狗都不穿" Style="{StaticResource HelpSubsectionTitle}"/>
@@ -178,8 +178,9 @@
                         <TextBlock Text="已启用 Mod" Style="{StaticResource AppSupportingText}" VerticalAlignment="Center"/>
                         <TextBlock Grid.Column="1" Text="{Binding EnabledModCount}" Style="{StaticResource AppStatusValue}" VerticalAlignment="Center"/>
                     </Grid>
-                    <Border Height="1" Margin="12,0" Background="{StaticResource StrokeSubtle}"/>
-                    <Grid Height="40">
+                    <!-- 过时检测状态行随按钮一起隐藏：计数只在批量检测时刷新，没入口就永远停在「尚未检测」。 -->
+                    <Border Height="1" Margin="12,0" Background="{StaticResource StrokeSubtle}" Visibility="Collapsed"/>
+                    <Grid Height="40" Visibility="Collapsed">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition/>
                             <ColumnDefinition Width="Auto"/>
@@ -202,8 +203,11 @@
                                    TextAlignment="Right"
                                    TextTrimming="CharacterEllipsis"/>
                     </Grid>
-                    <Border Height="1" Margin="12,0" Background="{StaticResource StrokeSubtle}"/>
-                    <Grid Height="40">
+                    <!-- 「检测并修复过时 Mod」入口已隐藏：游戏更新后批量改写 Patch 风险高，
+                         且会把单原骨架护甲误改成静态覆盖层。修复改走 Mod 详情页的「重构 patch」。
+                         保留命令与 ViewModel 逻辑，后续要恢复只删这一处 Collapsed 即可。 -->
+                    <Border Height="1" Margin="12,0" Background="{StaticResource StrokeSubtle}" Visibility="Collapsed"/>
+                    <Grid Height="40" Visibility="Collapsed">
                         <Button Style="{StaticResource AppSecondaryButton}"
                                 Content="检测并修复过时 Mod"
                                 Command="{Binding RepairOutdatedModsCommand}"

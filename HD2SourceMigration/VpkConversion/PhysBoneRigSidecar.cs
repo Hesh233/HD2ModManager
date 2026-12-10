@@ -25,21 +25,6 @@ public static class PhysBoneRigSidecar
 	/// <summary>约定文件名。放在 <c>vpk2patch/</c>（和 <c>sections.json</c> 同级）。</summary>
 	public const string FileName = "physbone-rig.bin";
 
-	/// <summary>The legacy runtime interprets linear parameters at 0.75 inches to metres.
-	/// Native rigs use one inch times ModelScale, so normalize only linear quantities.</summary>
-	public static IReadOnlyList<SourceJiggleBoneFact> ForNativeSkeleton(
-		IReadOnlyList<SourceJiggleBoneFact> facts, double modelScale,
-		Retarget.NativeSourceManifest? manifest = null)
-	{
-		if (!double.IsFinite(modelScale) || modelScale <= 0 || modelScale > 10)
-			throw new ArgumentOutOfRangeException(nameof(modelScale));
-		var scaled = ScaleLinearParameters(facts, modelScale / .75);
-		if (manifest is null) return scaled;
-		var names = manifest.Bones.ToDictionary(b => b.SourceName ?? b.Name, b => b.Name);
-		return scaled.Select(f => f with { BoneName = names[f.BoneName],
-			ParentName = names.GetValueOrDefault(f.ParentName, f.ParentName) }).ToArray();
-	}
-
 	public static IReadOnlyList<SourceJiggleBoneFact> ScaleLinearParameters(
 		IReadOnlyList<SourceJiggleBoneFact> facts, double multiplier)
 	{

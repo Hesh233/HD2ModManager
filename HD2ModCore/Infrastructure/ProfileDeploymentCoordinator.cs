@@ -17,6 +17,10 @@ public sealed class ProfileDeploymentCoordinator : IProfileDeploymentCoordinator
 	private readonly object _sync = new();
 	private Task? _worker;
 	private CancellationTokenSource? _bufferCancellation;
+	private int _bulkUpdateDepth;
+	private int _bulkFlushWaiters;
+	private TaskCompletionSource? _bulkUpdateCompletion;
+	private bool _bulkUpdateRequested;
 	private bool _deactivationRequested;
 	private bool _deploymentRequestedDuringDeactivation;
 	private long _requestedRevision;
@@ -58,41 +62,148 @@ public sealed class ProfileDeploymentCoordinator : IProfileDeploymentCoordinator
 				_deploymentRequestedDuringDeactivation = true;
 				return;
 			}
+			if (_bulkUpdateDepth > 0)
+			{
+				_bulkUpdateRequested = true;
+				return;
+			}
 			waitingStatus = ArmStabilityWindowLocked();
 			EnsureWorkerLocked();
 		}
 		if (waitingStatus is not null) SetStatus(waitingStatus);
 	}
 
-	public async Task<ProfileDeploymentStatus> FlushAsync(CancellationToken cancellationToken = default)
+	public IDisposable BeginBulkUpdate()
 	{
-		Task worker;
 		lock (_sync)
 		{
-			if (_deactivationRequested)
+			if (_bulkUpdateDepth++ == 0)
 			{
-				_deploymentRequestedDuringDeactivation = true;
-				throw new InvalidOperationException("正在停用活动配置，无法立即部署。");
+				_bulkUpdateCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+				_bulkUpdateRequested = _requestedRevision > _handledRevision;
+				CancelStabilityWindowLocked();
 			}
-			_requestedRevision++;
-			CancelStabilityWindowLocked();
-			EnsureWorkerLocked();
-			worker = _worker!;
+			return new BulkUpdateScope(this);
 		}
+	}
 
-		await worker.WaitAsync(cancellationToken).ConfigureAwait(false);
-		return Status;
+	private void EndBulkUpdate()
+	{
+		TaskCompletionSource? completion = null;
+		ProfileDeploymentStatus? waitingStatus = null;
+		lock (_sync)
+		{
+			if (_bulkUpdateDepth <= 0) throw new InvalidOperationException("没有正在进行的批量更新。");
+			if (--_bulkUpdateDepth != 0) return;
+			completion = _bulkUpdateCompletion;
+			_bulkUpdateCompletion = null;
+			var requested = _bulkUpdateRequested || _requestedRevision > _handledRevision;
+			_bulkUpdateRequested = false;
+			if (!_deactivationRequested && requested && _bulkFlushWaiters == 0)
+			{
+				waitingStatus = ArmStabilityWindowLocked();
+				EnsureWorkerLocked();
+			}
+		}
+		completion?.TrySetResult();
+		if (waitingStatus is not null) SetStatus(waitingStatus);
+	}
+
+	private sealed class BulkUpdateScope : IDisposable
+	{
+		private ProfileDeploymentCoordinator? _owner;
+		public BulkUpdateScope(ProfileDeploymentCoordinator owner) => _owner = owner;
+		public void Dispose() => Interlocked.Exchange(ref _owner, null)?.EndBulkUpdate();
+	}
+
+	public async Task<ProfileDeploymentStatus> FlushAsync(CancellationToken cancellationToken = default)
+	{
+		while (true)
+		{
+			Task? bulkUpdate;
+			Task worker;
+			lock (_sync)
+			{
+				if (_bulkUpdateDepth > 0)
+				{
+					bulkUpdate = _bulkUpdateCompletion!.Task;
+					worker = null!;
+				}
+				else
+				{
+					bulkUpdate = null;
+					if (_deactivationRequested)
+					{
+						_deploymentRequestedDuringDeactivation = true;
+						throw new InvalidOperationException("正在停用活动配置，无法立即部署。");
+					}
+					_requestedRevision++;
+					CancelStabilityWindowLocked();
+					EnsureWorkerLocked();
+					worker = _worker!;
+				}
+			}
+			if (bulkUpdate is not null)
+			{
+				lock (_sync) _bulkFlushWaiters++;
+				var canceled = false;
+				try
+				{
+					await bulkUpdate.WaitAsync(cancellationToken).ConfigureAwait(false);
+				}
+				catch
+				{
+					canceled = true;
+					throw;
+				}
+				finally
+				{
+					ProfileDeploymentStatus? waitingStatus = null;
+					lock (_sync)
+					{
+						_bulkFlushWaiters--;
+						// A canceled immediate flush must not strand a notification that EndBulkUpdate
+						// deliberately left for this waiter to deploy.
+						if (canceled && _bulkUpdateDepth == 0 && !_deactivationRequested
+							&& _requestedRevision > _handledRevision && (_worker is null || _worker.IsCompleted))
+						{
+							waitingStatus = ArmStabilityWindowLocked();
+							EnsureWorkerLocked();
+						}
+					}
+					if (waitingStatus is not null) SetStatus(waitingStatus);
+				}
+				continue;
+			}
+			await worker.WaitAsync(cancellationToken).ConfigureAwait(false);
+			return Status;
+		}
 	}
 
 	public async Task DeactivateAsync(CancellationToken cancellationToken = default)
 	{
+		long deactivationRevision = 0;
+		while (true)
+		{
+			Task? bulkUpdate;
+			lock (_sync)
+			{
+				if (_bulkUpdateDepth > 0) bulkUpdate = _bulkUpdateCompletion!.Task;
+				else
+				{
+					bulkUpdate = null;
+					_deactivationRequested = true;
+					deactivationRevision = ++_requestedRevision;
+					CancelStabilityWindowLocked();
+				}
+			}
+			if (bulkUpdate is null) break;
+			await bulkUpdate.WaitAsync(cancellationToken).ConfigureAwait(false);
+		}
+
 		Task? worker;
-		long deactivationRevision;
 		lock (_sync)
 		{
-			_deactivationRequested = true;
-			deactivationRevision = ++_requestedRevision;
-			CancelStabilityWindowLocked();
 			worker = _worker;
 		}
 		if (worker is not null)
@@ -149,7 +260,7 @@ public sealed class ProfileDeploymentCoordinator : IProfileDeploymentCoordinator
 				await WaitForStableStateAsync(targetRevision).ConfigureAwait(false);
 				lock (_sync)
 				{
-					if (_deactivationRequested) return;
+					if (_deactivationRequested || _bulkUpdateDepth > 0) continue;
 					if (targetRevision != _requestedRevision) continue;
 				}
 
@@ -164,7 +275,7 @@ public sealed class ProfileDeploymentCoordinator : IProfileDeploymentCoordinator
 
 				lock (_sync)
 				{
-					if (_deactivationRequested) return;
+					if (_deactivationRequested || _bulkUpdateDepth > 0) continue;
 				}
 				var gameData = _gameDataDirectoryProvider();
 				if (string.IsNullOrWhiteSpace(gameData))
@@ -198,7 +309,7 @@ public sealed class ProfileDeploymentCoordinator : IProfileDeploymentCoordinator
 					continue;
 				}
 				lock (_sync) _handledRevision = targetRevision;
-				SetStatus(new ProfileDeploymentStatus(result.Success ? ProfileDeploymentStage.Completed : ProfileDeploymentStage.Failed, profile.Id, targetRevision, null, null, result.Success ? "活动配置已部署。" : FormatFailureMessage("活动配置部署失败", result), result));
+				SetStatus(new ProfileDeploymentStatus(result.Success ? ProfileDeploymentStage.Completed : ProfileDeploymentStage.Failed, profile.Id, targetRevision, null, null, result.Success ? FormatSuccessMessage(result) : FormatFailureMessage("活动配置部署失败", result), result));
 			}
 		}
 		finally
@@ -246,13 +357,29 @@ public sealed class ProfileDeploymentCoordinator : IProfileDeploymentCoordinator
 		{
 			DateTimeOffset? endsUtc;
 			CancellationToken token;
+			Task? bulkUpdate;
 			lock (_sync)
 			{
 				if (_deactivationRequested || targetRevision != _requestedRevision) return;
-				endsUtc = _bufferEndsUtc;
-				token = _bufferCancellation?.Token ?? CancellationToken.None;
+				if (_bulkUpdateDepth > 0)
+				{
+					bulkUpdate = _bulkUpdateCompletion!.Task;
+					endsUtc = null;
+					token = CancellationToken.None;
+				}
+				else
+				{
+					bulkUpdate = null;
+					endsUtc = _bufferEndsUtc;
+					token = _bufferCancellation?.Token ?? CancellationToken.None;
+				}
 			}
 
+			if (bulkUpdate is not null)
+			{
+				await bulkUpdate.ConfigureAwait(false);
+				continue;
+			}
 			if (endsUtc is null || endsUtc <= _delay.UtcNow) return;
 			try
 			{
@@ -304,6 +431,18 @@ public sealed class ProfileDeploymentCoordinator : IProfileDeploymentCoordinator
 	private static string FormatFailureMessage(string prefix, ApplyResult result)
 		=> DeploymentFailureSummary.Format(prefix, result.Issues);
 
+	// 成功也要把 Warning 说出来：某套模型因为目标不对没接上时，用户只在日志里看到
+	// "已部署"会以为是好的，进游戏才发现没有模型。
+	private static string FormatSuccessMessage(ApplyResult result)
+	{
+		var warnings = result.Issues
+			.Where(issue => issue.Severity != CoreIssueSeverity.Error)
+			.Select(issue => issue.Message)
+			.Distinct(StringComparer.Ordinal)
+			.ToArray();
+		return warnings.Length == 0 ? "活动配置已部署。" : $"活动配置已部署；{string.Join("；", warnings)}";
+	}
+
 	public async ValueTask DisposeAsync()
 	{
 		Task? worker;
@@ -311,6 +450,8 @@ public sealed class ProfileDeploymentCoordinator : IProfileDeploymentCoordinator
 		{
 			_deactivationRequested = true;
 			CancelStabilityWindowLocked();
+			_bulkUpdateCompletion?.TrySetResult();
+			_bulkUpdateCompletion = null;
 			worker = _worker;
 		}
 		if (worker is not null)

@@ -56,6 +56,20 @@ public sealed class ChefArmorMappingTransportTests : IDisposable
         Assert.Equal("active", File.ReadAllText(path));
     }
     [Fact]
+    public void EmptyNormalProjection_ClearsOldLinksAtTheSameRevision()
+    {
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, "wardrobe.links");
+        File.WriteAllText(path, "schema=3\nrevision=8\nlink=0000000000000001,0000000000000002\n");
+        ChefArmorMappingTransport.PublishEmptyNormalProjection(root,
+            new RuntimeArmorRegistryDocument(9, true, [new RuntimeArmorRegistryMapping(10, null, "single")]));
+        var text = File.ReadAllText(path);
+        Assert.Contains("revision=9", text);
+        Assert.Contains("enabled=true", text);
+        Assert.DoesNotContain("link=", text);
+    }
+
+    [Fact]
     public void MirrorFailure_IsNotSilentlySwallowed_OrdinaryFailureIsUnchanged()
     {
         ChefArmorMappingTransport.RethrowIfMirrorFailure(new IOException("ordinary"));

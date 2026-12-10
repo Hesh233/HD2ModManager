@@ -327,13 +327,20 @@ public static class CoreServices
 		StoragePaths paths,
 		IModInformationCenter informationCenter,
 		IModInformationReader informationReader)
+		=> CreateModLibraryImporter(paths, informationCenter, informationReader, pendingImport: null);
+	public static IModLibraryImporter CreateModLibraryImporter(
+		StoragePaths paths,
+		IModInformationCenter informationCenter,
+		IModInformationReader informationReader,
+		PendingLibraryImport? pendingImport)
 		=> new ModLibraryImporter(
 			paths,
 			CreateObjectTreeImporter(),
 			CreateArchiveObjectTreeImporter(),
 			CreateModLibraryStore(paths),
 			informationCenter: informationCenter,
-			informationReader: informationReader ?? throw new ArgumentNullException(nameof(informationReader)));
+			informationReader: informationReader ?? throw new ArgumentNullException(nameof(informationReader)))
+		{ PendingImport = pendingImport };
 	public static IModImportPlanner CreateModImportPlanner()
 		=> new ModImportPlanner(CreateObjectTreeImporter(), CreateArchiveObjectTreeImporter());
    public static IModLibraryManager CreateModLibraryManager(StoragePaths paths)

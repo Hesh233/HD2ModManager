@@ -84,7 +84,7 @@ public static class SingleHd2Skeleton
         var bind = avatar with
         {
             LocalTransforms = locals,
-            Matrices = worlds.Select(m => new UnitTransformMatrix(NativeSourceSkeleton.ToRow(m))).ToArray(),
+            Matrices = worlds.Select(m => new UnitTransformMatrix(ToRow(m))).ToArray(),
         };
         result = result with { DriverFrames = FinalizeDriverFrames(result.DriverFrames, rig, driverParentRest, result.ShippedRest) };
         // Helpers follow the posed anchors; their weights/indices stay on the existing append path.
@@ -92,7 +92,7 @@ public static class SingleHd2Skeleton
         UnitTransformInfoAppender.AssertLocalAndWorldAgree(bind, tolerance: 2e-5f);
         return new SingleHd2Conversion(result with { SingleHd2Transforms = bind },
             new SingleHd2BindManifest(1, Policy, modelScale, avatar.NameHashes,
-                worlds.Select(NativeSourceSkeleton.ToRow).ToArray()));
+                worlds.Select(ToRow).ToArray()));
     }
     // Single-only calibration: never use an arbitrary attach/idle pose as the VRD zero.
     internal static IReadOnlyList<SourceQuatInterpDriverFact> FinalizeDriverFrames(
@@ -307,7 +307,7 @@ public static class SingleHd2Skeleton
 
     private static UnitLocalTransform ToLocalWithScale(Mat4 matrix)
     {
-        var row = NativeSourceSkeleton.ToRow(matrix);
+        var row = ToRow(matrix);
         var scales = Enumerable.Range(0, 3).Select(i =>
             (float)Math.Sqrt(Enumerable.Range(0, 3).Sum(k => row[i * 4 + k] * row[i * 4 + k]))).ToArray();
         if (scales.Any(v => !float.IsFinite(v) || v < 1e-8))
@@ -316,7 +316,37 @@ public static class SingleHd2Skeleton
             for (var k = 0; k < 3; k++) row[i * 4 + k] /= scales[i];
         // Original collision/volume helpers legitimately have scale (e.g. 54.43 on Y).
         // Preserve it, rather than baking it into a quaternion or scaling the character again.
-        return NativeSourceSkeleton.ToLocal(Hd2RigReader.FromHd2RowVector(row)) with { Scale = scales };
+        return ToLocal(Hd2RigReader.FromHd2RowVector(row)) with { Scale = scales };
     }
 
+
+    /// <summary>
+    /// HD2 row-major 16 元素矩阵与本地变换装箱。原先由 <c>NativeSourceSkeleton</c> 提供，
+    /// 双骨架转换删除后只剩单骨架路线在用，故迁到此处。
+    /// </summary>
+    internal static float[] ToRow(Mat4 m) => [(float)m.M11, (float)m.M21, (float)m.M31, 0,
+        (float)m.M12, (float)m.M22, (float)m.M32, 0, (float)m.M13, (float)m.M23, (float)m.M33, 0,
+        (float)m.M14, (float)m.M24, (float)m.M34, 1];
+
+    internal static UnitLocalTransform ToLocal(Mat4 m)
+    {
+        var row = ToRow(m);
+        if (row.Any(value => !float.IsFinite(value)))
+            throw new InvalidDataException("来源 bind 包含非有限值。");
+        // Source bind matrices must be rigid for the existing animation quaternion codec.
+        for (var i = 0; i < 3; i++)
+            for (var j = 0; j < 3; j++)
+            {
+                var dot = Enumerable.Range(0, 3).Sum(k => row[i * 4 + k] * row[j * 4 + k]);
+                if (!float.IsFinite(dot) || Math.Abs(dot - (i == j ? 1 : 0)) > 0.002)
+                    throw new InvalidDataException("来源 bind 含缩放或剪切，不能按刚性骨架无损转换。");
+            }
+        var determinant = row[0] * (row[5] * row[10] - row[6] * row[9])
+            - row[1] * (row[4] * row[10] - row[6] * row[8])
+            + row[2] * (row[4] * row[9] - row[5] * row[8]);
+        if (Math.Abs(determinant - 1) > 0.002)
+            throw new InvalidDataException("来源 bind 含镜像，不能编码为刚性旋转四元数。");
+        return new UnitLocalTransform([row[0], row[1], row[2], row[4], row[5], row[6], row[8], row[9], row[10]],
+            [row[12], row[13], row[14]], [1, 1, 1], 0);
+    }
 }

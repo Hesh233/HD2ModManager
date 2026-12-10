@@ -1,0 +1,486 @@
+{
+  "schema": "hd2-offline-blink-recipe-v1",
+  "sourceVpkSha256": "6a624462f81aa8848f5cd27d08d0a4c6c2e1b643295772b8a7d68bb8208bab59",
+  "sourceName": "test01",
+  "modelScale": 1.04,
+  "neutral": {
+    "tocSha256": "dc9c36e67ab1708ce7ed011dae2bbdf196726985049c5f5ff5ff5c2a5037085c",
+    "gpuSha256": "08f7ac013fa38b78df1b10312fd0164446bea3d498e9f57d8f564179a294763a",
+    "tocSize": 27568,
+    "gpuSize": 1317190,
+    "nodeCount": 139,
+    "sectionFingerprints": [
+      "a21550539b18211f-1530",
+      "aed735faf6e8a9ad-20",
+      "ab62f5671054f591-3959"
+    ]
+  },
+  "helpers": {
+    "parentIndex": 10,
+    "names": [
+      "test01_blink_xp",
+      "test01_blink_xn",
+      "test01_blink_yp",
+      "test01_blink_yn",
+      "test01_blink_zp",
+      "test01_blink_zn"
+    ],
+    "hashes": [
+      3410798934,
+      2042236867,
+      2546915693,
+      1407441173,
+      4228749261,
+      200033630
+    ]
+  },
+  "binding": {
+    "tocSha256": "50b61e31ef320524161ecdc1d96acf9ae95302b554262729ae1960f6af63f303",
+    "gpuSha256": "87528e9c1cee85d75cc6606fc567e2144ab28cc852e8b85d8387a2fb3f9085f9",
+    "tocSize": 30544,
+    "bones": "56395a53c21d0469",
+    "machine": "3f4a19250a850ac8",
+    "amplitude": 0.08,
+    "tocCopyAdd": [
+      "000000000000000069041dc2535a3956",
+      [
+        0,
+        16
+      ],
+      "c80a850a25194a3f",
+      [
+        40,
+        36
+      ],
+      "504e00000000000000000000404f0000006d00004877000040720000000000000000000090760000",
+      [
+        116,
+        188
+      ],
+      "91000000",
+      [
+        308,
+        8924
+      ],
+      [
+        1040,
+        384
+      ],
+      [
+        9232,
+        8880
+      ],
+      [
+        9856,
+        64
+      ],
+      [
+        9856,
+        64
+      ],
+      [
+        9856,
+        64
+      ],
+      [
+        9856,
+        64
+      ],
+      [
+        9856,
+        64
+      ],
+      [
+        9856,
+        64
+      ],
+      [
+        18112,
+        556
+      ],
+      "01000a0001000a0001000a0001000a0001000a0001000a00",
+      [
+        18668,
+        556
+      ],
+      "56a94ccbc30fba796dd9ce9715d9e353cd970dfc5e45ec0b",
+      [
+        19224,
+        256
+      ],
+      "04060000f00b0000dc110000c81700001300000010000000d00400001c050000",
+      [
+        19512,
+        832
+      ],
+      [
+        19832,
+        112
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        16
+      ],
+      [
+        20344,
+        52
+      ],
+      "8b0000008c0000008d0000008e0000008f00000090000000030000001c00000013000000680000000d0000009c000000",
+      [
+        20420,
+        56
+      ],
+      "0d0000000e0000000f000000100000001100000012000000",
+      [
+        20424,
+        104
+      ],
+      "1300000010000000d00400001c050000",
+      [
+        19512,
+        832
+      ],
+      [
+        19832,
+        112
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        16
+      ],
+      [
+        20344,
+        52
+      ],
+      "8b0000008c0000008d0000008e0000008f00000090000000030000001c00000013000000680000000d0000009c000000",
+      [
+        20420,
+        56
+      ],
+      "0d0000000e0000000f000000100000001100000012000000",
+      [
+        20424,
+        104
+      ],
+      "1300000010000000d00400001c050000",
+      [
+        19512,
+        832
+      ],
+      [
+        19832,
+        112
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        16
+      ],
+      [
+        20344,
+        52
+      ],
+      "8b0000008c0000008d0000008e0000008f00000090000000030000001c00000013000000680000000d0000009c000000",
+      [
+        20420,
+        56
+      ],
+      "0d0000000e0000000f000000100000001100000012000000",
+      [
+        20424,
+        104
+      ],
+      "1300000010000000d00400001c050000",
+      [
+        19512,
+        832
+      ],
+      [
+        19832,
+        112
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        16
+      ],
+      [
+        20344,
+        52
+      ],
+      "8b0000008c0000008d0000008e0000008f00000090000000030000001c00000013000000680000000d0000009c000000",
+      [
+        20420,
+        56
+      ],
+      "0d0000000e0000000f000000100000001100000012000000",
+      [
+        20424,
+        104
+      ],
+      "1300000010000000d00400001c050000",
+      [
+        19512,
+        832
+      ],
+      [
+        19832,
+        112
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        64
+      ],
+      [
+        19880,
+        16
+      ],
+      [
+        20344,
+        52
+      ],
+      "8b0000008c0000008d0000008e0000008f00000090000000030000001c00000013000000680000000d0000009c000000",
+      [
+        20420,
+        56
+      ],
+      "0d0000000e0000000f000000100000001100000012000000",
+      [
+        24812,
+        2756
+      ]
+    ]
+  },
+  "stock": {
+    "bones": {
+      "archive": "18235e0c9ec0e636",
+      "archives": [
+        "18235e0c9ec0e636"
+      ],
+      "id": "4d1c334d294dfa97",
+      "entryFields": [
+        2304,
+        0,
+        16,
+        64
+      ],
+      "tocSha256": "36441822f5420de9a38683b95438a80f9e47fc78b7a8245f156e91e9ae716081",
+      "boundTocSha256": "e3e6b215edd8fbd19383d2db4a2fcd1adf23e5f43515be1cd626bad487c7ed89"
+    },
+    "machine": {
+      "archive": "5f8a1420c40203a2",
+      "archives": [
+        "5f8a1420c40203a2",
+        "031216af8ef63607",
+        "0910c1e3bdaebf96",
+        "26ab2acd60808b4b",
+        "3005a4657350d9bb",
+        "36f864f8c720ddb2",
+        "4d455c1bb18c8564",
+        "c496e7b7fe1988aa"
+      ],
+      "id": "a3e6c76a0136c551",
+      "entryFields": [
+        14970624,
+        0,
+        16,
+        64
+      ],
+      "tocSha256": "ffff9b6116a614b57132f6d7186094140ce8a00ea2fe35bbbe3cfb35991c3e85",
+      "clip": "8054a96b8ea5dda5"
+    }
+  },
+  "mdlMap": {
+    "schema": "hd2-mdl-blink-map-v1",
+    "mdlPath": "models/survivors/survivor_namvet.mdl",
+    "mdlSha256": "5c5deff8cc803dd8c389a9b086a8f572ee9ebadedbd5d63535ae3a9760f7b7cf",
+    "sourceDeltaSha256": "e134b7661171d04bd1326b8b53b3938686cb3f6fee4400f50890e0a3e6a11b71",
+    "faceMesh": [
+      0,
+      0,
+      0
+    ],
+    "lods": [
+      {
+        "start": 921536,
+        "sourceToHead": [
+          [
+            8.88884222572014e-09,
+            0.02641600002016594,
+            -1.0708734373316865e-06
+          ],
+          [
+            -0.00021475441459889674,
+            1.0708229371670286e-06,
+            0.026415129369081046
+          ],
+          [
+            0.026415127643631256,
+            -3.004130964735185e-11,
+            0.00021475755267990148
+          ]
+        ],
+        "edits": 479
+      },
+      {
+        "start": 691152,
+        "sourceToHead": [
+          [
+            8.88884222572014e-09,
+            0.02641600002016594,
+            -1.0708734373316865e-06
+          ],
+          [
+            -0.00021475441459889674,
+            1.0708229371670286e-06,
+            0.026415129369081046
+          ],
+          [
+            0.026415127643631256,
+            -3.004130964735185e-11,
+            0.00021475755267990148
+          ]
+        ],
+        "edits": 479
+      },
+      {
+        "start": 460768,
+        "sourceToHead": [
+          [
+            8.88884222572014e-09,
+            0.02641600002016594,
+            -1.0708734373316865e-06
+          ],
+          [
+            -0.00021475441459889674,
+            1.0708229371670286e-06,
+            0.026415129369081046
+          ],
+          [
+            0.026415127643631256,
+            -3.004130964735185e-11,
+            0.00021475755267990148
+          ]
+        ],
+        "edits": 479
+      },
+      {
+        "start": 230384,
+        "sourceToHead": [
+          [
+            8.88884222572014e-09,
+            0.02641600002016594,
+            -1.0708734373316865e-06
+          ],
+          [
+            -0.00021475441459889674,
+            1.0708229371670286e-06,
+            0.026415129369081046
+          ],
+          [
+            0.026415127643631256,
+            -3.004130964735185e-11,
+            0.00021475755267990148
+          ]
+        ],
+        "edits": 479
+      },
+      {
+        "start": 0,
+        "sourceToHead": [
+          [
+            8.88884222572014e-09,
+            0.02641600002016594,
+            -1.0708734373316865e-06
+          ],
+          [
+            -0.00021475441459889674,
+            1.0708229371670286e-06,
+            0.026415129369081046
+          ],
+          [
+            0.026415127643631256,
+            -3.004130964735185e-11,
+            0.00021475755267990148
+          ]
+        ],
+        "edits": 479
+      }
+    ],
+    "mapLe16x2": "AAAtBAEALgQCAC8EAwAmBAQACQQFAHMBBgBxAQcAcgEIAHYECQAwBAoAMQQLAAAEDAA7BA0AeAQOAD4CDwA2BBAANwQRAAIEEgA5BBMAdwQUAEECFQBGAhYAPAMXADMEGAA0BBkAAQQaADoEGwB6BBwAOAMdAHkEHgA5Ax8APgMgADoDIQCqASIAqAEjADIEJACnASUApgEmAHQDJwClASgAcgMpAE8EKgBQBCsABAQsAFIELQBTBC4AVAQvAE4EMABNBDEAdAQyAHUEMwAIBDQAqwE1ADsDNgCkATcAowE4AKIBOQBwBDoAcgQ7AD4EPAA/BD0AYAQ+AGEEPwBiBEAAYwRBAGQEQgAjBEMAIgREAP8DRQCNA0YAfwNHAI8DSACgAUkAoQFKAHcDSwBJBEwANQRNAAMETgA4BE8AQwRQAEoEUQB7AVIAUQRTAHkBVAB8AVUAhAFWAFcEVwCGAVgAcwRZAHoDWgB7A1sAEwRcABIEXQD8A14ARQRfABAEYAAPBGEA/QNiAEQEYwAdBGQA/gNlABsEZgBCBGcAHgRoAB8EaQAZBGoAGARrABwEbAAgBG0AJARuABoEbwBpBHAAaARxAGcEcgBmBHMAZQR0AEEEdQBABHYAxgN3AM0DeADHA3kAzwN6ANMDewDKA3wAyAN9ANADfgDLA38AyQOAAM4DgQDMA4IA1QODANIDhADUA4UA0QOGAPkDhwDxA4gA8wOJAPIDigD2A4sA9wOMAPgDjQD1A44A9AOPAO0DkADoA5EA6gOSAOkDkwDvA5QA7gOVAPADlgDsA5cA6wOYAOUDmQDmA5oA3wObAOcDnADkA50A4wOeAOIDnwDhA6AA4AOhANwDogDWA6MA2AOkANcDpQDbA6YA3gOnAN0DqADaA6kA2QOqAKkDqwCsA6wAqwOtAK4DrgCzA68AtAOwAK8DsQCmA7IApwOzAKoDtACtA7UAsAO2ALEDtwCoA7gAtQO5ALIDugC3A7sAuAO8AMMDvQC/A74AuQO/AMUDwADEA8EAuwPCAMADwwC8A8QAwQPFALoDxgC9A8cAvgPIALYDyQDCA8oAlgPLAKADzACXA80AmgPOAJsDzwChA9AAmAPRAJwD0gCiA9MAmQPUAKUD1QCjA9YAnQPXAJ4D2ACkA9kAnwPaAMwB2wAWAtwA0QHdAM0B3gAYAt8AGwLgAMoB4QDLAeIAHwLjAC4C5AAsAuUANALmACoC5wAwAugA0gHpABUC6gARAusAGQLsAL8B7QC+Ae4AvQHvALwB8ADBAfEAFwLyACgC8wAgAvQAIgL1AB4C9gB8A/cAlQP4AM4B+QDPAfoA0wH7ANAB/ACOA/0AigP+AIsD/wB9AwAB1gEBAYYDAgGQAwMBlAMEAZ0BBQGcAQYBkwMHAYwDCAHgAQkB7gEKAecBCwHeAQwB3AENAdsBDgHYAQ8B1wEQAdQBEQHZARIB2gETAegBFAHlARUB6QEWAesBFwHqARgBjAEZAY0BGgGPARsBkQEcAZIBHQGTAR4BlQEfAYkBIAGKASEBiwEiAY4BIwGQASQBlgElAZQBJgGXAScBmAEoAZkBKQGaASoBFQQrARYELAH6Ay0BFwQuAQ4ELwENBDABRwQxATwEMgE9BDMBWwQ0AVwENQFdBDYBXgQ3ASoEOAElBDkBKQQ6ASgEOwEnBDwBIQQ9AWkBPgFkAT8BaAFAAWUBQQFuAUIBbQFDAWMBRAFiAUUBZgFGAWcBRwFsAUgBYQFJAW8BSgFqAUsBawFMAXABTQFQAU4BTwFPAUkBUAFKAVEBSAFSAUQBUwFOAVQBQwFVAU0BVgFCAVcBRQFYAUYBWQFHAVoBQQFbAUwBXAFLAV0BGwNeARoDXwEcA2ABHQNhASwDYgErA2MBKANkASkDZQEtA2YBLgNnASYDaAElA2kBIgNqAR8DawEZA2wBGANtARcDbgEgA28BIQNwAR4DcQEjA3IBJANzATADdAEqA3UBJwN2ATEDdwESA3gBEwN5ARQDegEVA3sBFgN8ATQDfQEyA34BLwN/AS4AgAEzAIEBMACCATUAgwEtAIQBNgCFASsAhgEjAIcBIACIASQAiQEhAIoBLACLAS8AjAExAI0BMgCOATQAjwE8AJABQQCRATcAkgE4AJMBPQCUAT8AlQFAAJYBPgCXATkAmAE6AJkBOwCaASIAmwElAJwBJwCdASkAngEqAJ8BTgCgAU8AoQFTAKIBVACjAVUApAFRAKUBUgCmAUoApwFJAKgBSACpAVAAqgEoAKsBJgCsAUIArQFHAK4BTACvAUsAsAFNALEBRQCyAUYAswFEALQBQwC1AVkBtgFUAbcBWAG4AVUBuQFeAboBXQG7AVMBvAFSAb0BVgG+AVcBvwFcAcABUQHBAV8BwgFaAcMBWwHEAWABxQEUBMYBEQTHAfsDyAFGBMkBxwLKAbMCywG3AswBxgLNAbQCzgG8As8BuQLQAcgC0QHKAtIByQLTAc8C1AG1AtUBzQLWAbYC1wHLAtgBuALZAdQC2gHSAtsB0wLcAdEC3QHMAt4B0ALfAb8C4AHAAuEBvQLiAbsC4wHOAuQBxQLlAcQC5gHDAucBvgLoAcIC6QHBAuoBugLrAXAA7AFxAO0BbQDuAWcA7wFrAPABbgDxAV8A8gFgAPMBYgD0AWEA9QFsAPYBbwD3AVoA+AFXAPkBWQD6AWYA+wFjAPwBZAD9AWUA/gFYAP8BVgAAAnIAAQJzAAICaAADAnQABAJqAAUCaQAGAlsABwJeAAgCXAAJAoYACgKIAAsChwAMAokADQKFAA4CigAPAosAEAKDABEChAASAn0AEwJ1ABQCfAAVAnoAFgJ5ABcCewAYAngAGQJ2ABoCdwAbAn4AHAJ/AB0CgAAeAoEAHwKCACACXQAhAq0BIgKuASMCrwEkArEBJQKIAyYChwMnAoEDKAKEAykCtwEqArgBKwK6ASwCuQEtArsBLgJdAi8CXAIwArYBMQKzATICsgEzArABNAKsATUCJwI2AiECNwLsAjgC6QI5AuoCOgLoAjsC6wI8AucCPQLtAj4C5gI/AvECQALlAkECCgRCAuECQwLiAkQC4wJFAvsCRgL6AkcC5AJIAvcCSQL1AkoC7wJLAvACTALyAk0C7gJOAvYCTwL0AlAC8wJRAgYEUgIHBFMC+QJUAvgCVQIRAFYCEwBXAhAAWAISAFkCFABaAhYAWwIVAFwCGQBdAhcAXgIYAF8CGgBgAhsAYQIeAGICHABjAh8AZAIdAGUCAgBmAgEAZwIAAGgCAwBpAgQAagIFAGsCBgBsAgcAbQIIAG4CCQBvAgoAcAILAHECDQByAg8AcwIOAHQCDAB1Al8EdgJIBHcCagR4AmsEeQJsBHoCbQR7Am4EfAIrBH0CLAR+AgwEfwILBIACVQSBAlYEggIFBIMCWASEAlkEhQJaBIYCTASHAksEiAJvBIkCcQSKAmQDiwJmA4wCZwONAmUDjgJpA48CaAOQAmsDkQJqA5ICbQOTAmwDlAJuA5UCbwOWAnEDlwJwA5gCQAOZAkIDmgI/A5sCQQOcAkQDnQJDA54CRQOfAkYDoAJIA6ECRwOiAkkDowJLA6QCTAOlAkoDpgKwAKcCmgCoAq0AqQKbAKoCnACrAp8ArAKdAK0CoACuAqoArwKhALACogCxAqcAsgKpALMCqAC0AqUAtQKkALYCowC3Ap4AuAKmALkCqwC6AqwAuwKuALwCrwC9Ao4AvgKNAL8CjADAAo8AwQKQAMICkQDDApIAxAKTAMUClADGApUAxwKXAMgCmQDJApgAygKWAMsCWwPMAlIDzQJTA84CUAPPAk8D0AJhA9ECTgPSAk0D0wJjA9QCYgPVAmAD1gJfA9cCXgPYAloD2QJRA9oCVgPbAlcD3AJYA90CXAPeAl0D3wJZA+ACVAPhAlUD4gI5AeMCNAHkAjgB5QI1AeYCPgHnAj0B6AIzAekCMgHqAjYB6wI3AewCPAHtAjEB7gI/Ae8COgHwAjsB8QJAAfIC0gDzAuIA9ALhAPUC5AD2AuMA9wLgAPgC3wD5At4A+gLdAPsC3AD8AtsA/QLaAP4C2QD/AtgAAAPXAAED1gACA9UAAwPUAAQD0wAFAy4BBgMeAQcDLQEIAx8BCQMgAQoDIQELAyIBDAMjAQ0DJAEOAyUBDwMmARADJwERAygBEgMpARMDKgEUAysBFQMsARYDLwEXAzABGAMbARkDCwEaAxoBGwMMARwDDQEdAw4BHgMPAR8DEAEgAxEBIQMSASIDEwEjAxQBJAMVASUDFgEmAxcBJwMYASgDGQEpAxwBKgMdASsDBwEsA/gALQMIAS4D+QAvA/oAMAP7ADED/AAyA/0AMwP+ADQD/wA1AwABNgMBATcDAgE4AwMBOQMEAToDBQE7AwYBPAMJAT0DCgE+A+sAPwP1AEAD6gBBA+kAQgPoAEMD5wBEA+YARQPlAEYD9ABHA/cASAP2AEkD8wBKA/IASwPxAEwD8ABNA+8ATgPuAE8D7QBQA+wAUQO/AFIDzgBTA88AVAPRAFUD0ABWA80AVwPMAFgDywBZA8oAWgPJAFsDyABcA8cAXQPGAF4DxQBfA8QAYAPDAGEDwgBiA8EAYwPAAGQDuwBlA74AZgO9AGcDvABoA7oAaQO5AGoDuABrA7cAbAO2AG0DtQBuA7QAbwOzAHADsgBxA7EAcgOGAnMDiAJ0A4kCdQPaAnYDZAJ3A2UCeAOEAnkDgwJ6A4UCewOHAnwDmgJ9A5ECfgOVAn8DkgKAA5MCgQOWAoIDlAKDA5cChAOYAoUDmQKGA5AChwOdAogDmwKJA5wCigNsAosDjwKMA44CjQONAo4DjAKPA4sCkAOKApEDeQKSA3gCkwN+ApQDgAKVA3cClgOBApcDfwKYA4ICmQNrApoDagKbA2YCnAPZAp0DZwKeA2gCnwNuAqADegKhA3sCogN8AqMDfQKkA3YCpQN1AqYDdAKnA3MCqANyAqkDcQKqA3ACqwM2A6wDbwKtAzUDrgMzA68DbQKwA2kCsQPfArID3gKzA+ACtAPcArUD1wK2A9gCtwPWArgD1QK5A9sCugPdArsDAQO8A/8CvQMAA74D/AK/A/0CwAMCA8ED/gLCAz0CwwNFAsQDQwLFA2ICxgNMAscDSALIA0ICyQNAAsoDOwLLAzwCzANEAs0DYQLOA2MCzwNgAtADXwLRA14C0gNQAtMDVQLUA0kC1QNLAtYDSgLXA1MC2ANWAtkDVwLaA1oC2wNbAtwDyAHdAxoC3gPJAd8DxAHgA8MB4QPFAeIDWALjA1kC5ANdAuUDXALmA1QC5wNRAugDTwLpA04C6gPGAesDxwHsA8EB7QPAAe4DwgHvAxwC8AMdAvEDDwLyAwcC8wO9AfQDFwL1AxkC9gP/AfcDDgL4A/4B+QMEAvoDFAL7AxMC/AMKAv0DDQL+AwsC/wMRAgAEDAIBBAkCAgQQAgMEEgIEBAgCBQQFAgYEBgIHBPsBCAT6AQkE1QEKBNQBCwQVAgwE1wENBNwBDgTsAQ8E4AEQBOEBEQTiARIE4wETBOQBFATmARUEAwIWBN8BFwTdARgE3gEZBAECGgQCAhsE/AEcBP0BHQQAAh4E+QEfBHcBIAR2ASEEdQEiBDUCIwSBASQEogIlBIABJgShAicEgwMoBJ8CKQR6ASoEeAErBDcCLAQ2Ai0EOAIuBKMCLwSeAjAEoAIxBHsBMgR5ATMEdAE0BIADNQSFAzYE9QE3BPYBOASFATkE9AE6BPABOwT3ATwE7QE9BO4BPgTrAT8EfwFABH4BQQTyAUIE7wFDBPEBRASCAUUEfQFGBHwBRwSJA0gEkQFJBI0BSgSIAUsE6gFMBPMBTQR6A04EewNPBIcBUAT4AVEEgwFSBIQBUwSGAVQEdQNVBHgDVgR0A1cEcwNYBHIDWQR3A1oEeQNbBHYDXASfAV0ELwJeBCkCXwSeAWAEIwJhBJsBYgSaAWMEjQNkBJMBZQSZAWYEoAFnBI8DaAQeAmkEfANqBJADawQiAmwEJAJtBCYCbgQzAm8EMgJwBCUCcQQxAnIEIAJzBCECdASpAXUEqgF2BKgBdwSnAXgEKwJ5BC0CegSwAXsEOgN8BLIBfQQ9A34EswF/BLQBgAS2AYEEUgKCBE0CgwQ3A4QERwKFBDwDhgRGAocEtQGIBDgDiQQ5A4oEQQKLBD8CjAQ6Ao0EOQKOBIIDjwSRA5AEPgKRBJIDkgR+A5MEcwGUBHEBlQRyAZYEBAOXBAkDmAQDA5kEBQOaBAgDmwQHA5wEBgOdBAoDngQOA58ECwOgBAwDoQQNA6IEEQOjBBADpAQPA6UEqgKmBKUCpwSkAqgEpgKpBKkCqgSnAqsEqAKsBKsCrQSvAq4ErAKvBK0CsASuArEEsAKyBLECswSyAg=="
+  }
+}

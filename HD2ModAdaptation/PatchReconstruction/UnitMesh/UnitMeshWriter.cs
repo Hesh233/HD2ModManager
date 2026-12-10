@@ -6,6 +6,10 @@ namespace HD2ModAdaptation.PatchReconstruction.UnitMesh;
 public sealed class UnitMeshWriter
 {
 	private const uint UnsupportedOffset = 0;
+	// Stingray unit header fields that may point at or after the TransformInfo block:
+	// 0x4c CustomizationInfo, 0x50/0x54 unknown header offsets, 0x58 BoneInfo, 0x5c StreamInfo,
+	// 0x60 EndingOffset, 0x64 MeshInfo, 0x70 Materials.
+	private static readonly int[] TransformInfoHeaderOffsets = [0x4c, 0x50, 0x54, 0x58, 0x5c, 0x60, 0x64, 0x70];
 	private readonly bool allowBoneInfoRelocation;
 	private readonly bool allowTransformInfoRelocation;
 
@@ -35,12 +39,28 @@ public sealed class UnitMeshWriter
 		}
 
 		WriteMeshMaterialSlots(meshTocData, writableModel.Meshes);
+		// Explicit TransformInfo edits reorder the graph: persist each remapped mesh-origin index as well.
+		// Default/legacy writers retain their previous bytes and behavior.
+		if (allowTransformInfoRelocation) WriteMeshTransformIndices(meshTocData, writableModel);
 		WriteMeshCullingBounds(meshTocData, writableModel.Meshes);
 		WriteStreamLayouts(meshTocData, writableModel.Streams);
 		WriteMaterialBindings(tocData, writableModel);
 		WriteBoneInfos(tocData, writableModel);
 		var gpuData = BuildGpuData(writableModel, meshTocData);
 		return new UnitMeshWriteResult(tocData, gpuData, compositeTocData, compositeTocData is null ? null : gpuData);
+	}
+
+	private static void WriteMeshTransformIndices(byte[] tocData, UnitMeshModel model)
+	{
+		foreach (var mesh in model.Meshes)
+		{
+			if (mesh.TransformIndex >= model.TransformInfo.NameHashes.Count)
+				throw new InvalidDataException($"MeshInfo {mesh.Index} remapped transform index is outside the current graph.");
+			// SDK MeshInfo ABI: uint64 + 32 bytes + MeshID/unk3 => TransformIndex at +48.
+			var offset = checked((int)mesh.Offset + 48);
+			EnsureWritableRange(tocData, offset, sizeof(uint), $"mesh {mesh.Index} transform index");
+			WriteUInt32(tocData, offset, mesh.TransformIndex);
+		}
 	}
 
 	private static void WriteMeshCullingBounds(byte[] tocData, IReadOnlyList<UnitMeshInfo> meshes)
@@ -503,8 +523,21 @@ public sealed class UnitMeshWriter
 		EnsureWritableRange(originalTocData.ToArray(), oldStart, oldLength, "current TransformInfo block");
 		var replacement = SerializeTransformInfo(model.TransformInfo).ToList();
 		PadToAlignment(replacement, 16);
-		var alignedOldEnd = checked((oldEnd + 15) & ~15);
-		EnsureWritableRange(originalTocData.ToArray(), oldEnd, alignedOldEnd - oldEnd, "current TransformInfo alignment");
+		// TransformInfo is the last section of most Units, and the exporters do not store the
+		// trailing 16-byte alignment when nothing follows it: the block frequently ends exactly at
+		// EOF with `length % 16 != 0`. Treat only the bytes that actually exist as the old record,
+		// otherwise every Unit whose bone count makes `16 + count * 136` unaligned fails to convert.
+		var alignedOldEnd = Math.Min(checked((oldEnd + 15) & ~15), originalTocData.Length);
+		// A section header pointing inside the alignment padding means the following block starts
+		// unaligned; relocating would silently move that block's bytes. Refuse instead of corrupting.
+		foreach (var headerOffset in TransformInfoHeaderOffsets)
+		{
+			var headerValue = ReadUInt32(originalTocData.ToArray(), headerOffset);
+			if (headerValue > oldEnd && headerValue < alignedOldEnd)
+			{
+				throw new InvalidDataException($"Cannot relocate TransformInfo because header field 0x{headerOffset:x} starts inside its alignment padding.");
+			}
+		}
 		var delta = replacement.Count - (alignedOldEnd - oldStart);
 		if (delta == 0)
 		{
@@ -516,7 +549,10 @@ public sealed class UnitMeshWriter
 		originalTocData[..oldStart].CopyTo(relocated);
 		replacement.CopyTo(relocated, oldStart);
 		originalTocData[alignedOldEnd..].CopyTo(relocated.AsSpan(oldStart + replacement.Count));
-		foreach (var headerOffset in new[] { 0x4c, 0x50, 0x54, 0x58, 0x5c, 0x60, 0x64, 0x70 }) ShiftHeaderOffset(relocated, headerOffset, alignedOldEnd, delta, $"header field 0x{headerOffset:x}");
+		// Only offsets that follow the block move. Customization/BoneInfo/Stream/Mesh/Material
+		// offsets legitimately precede TransformInfo and must keep their original value.
+		foreach (var headerOffset in TransformInfoHeaderOffsets)
+			ShiftHeaderOffset(relocated, headerOffset, alignedOldEnd, delta, $"header field 0x{headerOffset:x}", rejectPreceding: false);
 		return new MetadataRelocation(relocated, ShiftModelOffsets(model, alignedOldEnd, delta));
 	}
 
@@ -605,14 +641,14 @@ public sealed class UnitMeshWriter
 		return matrixByTransformIndex;
 	}
 
-	private static void ShiftHeaderOffset(byte[] tocData, int headerOffset, int threshold, int delta, string description)
+	private static void ShiftHeaderOffset(byte[] tocData, int headerOffset, int threshold, int delta, string description, bool rejectPreceding = true)
 	{
 		var value = ReadUInt32(tocData, headerOffset);
 		if (value != UnsupportedOffset && value >= threshold)
 		{
 			WriteUInt32(tocData, headerOffset, checked((uint)((int)value + delta)));
 		}
-		else if (value != UnsupportedOffset && value < threshold)
+		else if (rejectPreceding && value != UnsupportedOffset && value < threshold)
 		{
 			throw new InvalidDataException($"Cannot relocate BoneInfo because {description} precedes the BoneInfo successor block.");
 		}

@@ -72,6 +72,23 @@ public sealed class ModLibraryManager : IModLibraryManager
 		if (requestedIds.Length == 0)
 			return new ModLibraryDeletionResult(snapshot, Array.Empty<ModNodeId>(), Array.Empty<ModNodeId>(), Array.Empty<ModStorageDeletionResult>());
 
+		// 一个物理目录可能被多条库记录共用。删掉其中一条记录时不能把目录一起删掉，
+		// 否则存活记录会变成指向空目录的脏数据。按路径统计"删完仍然存在"的节点，
+		// 这些路径只做逻辑删除，文件留给存活节点；最后一条节点删除时才真正删目录。
+		// A physical directory may back more than one library node. Removing one node must
+		// not delete the shared directory, or the surviving node becomes a dangling record.
+		// Keep files only for paths that still have a node after this deletion.
+		var survivingPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		if (deleteStoredFiles)
+		{
+			foreach (var node in snapshot.Nodes.Values)
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				if (requestedIds.Contains(node.Id) || string.IsNullOrWhiteSpace(node.RelativePath)) continue;
+				survivingPaths.Add(node.RelativePath);
+			}
+		}
+
 		var storageResults = new List<ModStorageDeletionResult>(requestedIds.Length);
 		var removableIds = new HashSet<ModNodeId>();
 		var failedIds = new List<ModNodeId>();
@@ -79,9 +96,15 @@ public sealed class ModLibraryManager : IModLibraryManager
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			var node = snapshot.Nodes[nodeId];
-			var storageResult = deleteStoredFiles
+			var keepSharedFiles = deleteStoredFiles
+				&& !string.IsNullOrWhiteSpace(node.RelativePath)
+				&& survivingPaths.Contains(node.RelativePath);
+			var storageResult = deleteStoredFiles && !keepSharedFiles
 				? await _storageDeletion.DeleteAsync(node.RelativePath, cancellationToken).ConfigureAwait(false)
-				: new ModStorageDeletionResult(node.RelativePath, ModStorageDeletionState.NotRequested);
+				: new ModStorageDeletionResult(
+					node.RelativePath,
+					ModStorageDeletionState.NotRequested,
+					keepSharedFiles ? "存储目录被其它库节点共用，文件已保留给存活节点。" : null);
 			storageResults.Add(storageResult);
 			if (storageResult.CanRemoveLibraryNode) removableIds.Add(nodeId);
 			else failedIds.Add(nodeId);

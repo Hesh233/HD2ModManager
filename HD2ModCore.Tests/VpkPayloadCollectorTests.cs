@@ -27,10 +27,15 @@ public sealed class VpkPayloadCollectorTests : IDisposable
 		try { Directory.Delete(_root, recursive: true); } catch { }
 	}
 
+    /// <summary>
+    /// 结构文件必须原样搬进暂存区。<c>source-skeleton.json</c> 在双骨架弃用后**仍要搬**——
+    /// 这是老包重新导入时唯一的护栏（丢了它，Mod 目录残缺且无报错），
+    /// 拒绝发生在 <see cref="NativeSkeletonRebuildPlan.FromPayload"/>，不在这里。
+    /// </summary>
     [Theory]
-    [InlineData("source-skeleton.json", NativeSkeletonBuildKind.DualSkeletonWithLua)]
-    [InlineData("single-skeleton.json", NativeSkeletonBuildKind.SingleSkeleton)]
-    public void NativeManifestSurvivesCollectionBeforeStagingPreparation(string manifest, NativeSkeletonBuildKind kind)
+    [InlineData("source-skeleton.json")]
+    [InlineData("single-skeleton.json")]
+    public void NativeManifestSurvivesCollectionBeforeStagingPreparation(string manifest)
     {
         var convert = Path.Combine(_root, "native-convert");
         var model = Path.Combine(convert, "native_model");
@@ -42,7 +47,10 @@ public sealed class VpkPayloadCollectorTests : IDisposable
         var result = VpkPayloadCollector.Collect(convert, target, report: null, "native_model");
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(target, manifest)));
-        Assert.Equal(kind, NativeSkeletonRebuildPlan.FromPayload(target).Kind);
+        if (manifest == "source-skeleton.json")
+            Assert.Throws<InvalidDataException>(() => NativeSkeletonRebuildPlan.FromPayload(target));
+        else
+            Assert.Equal(NativeSkeletonBuildKind.SingleSkeleton, NativeSkeletonRebuildPlan.FromPayload(target).Kind);
     }
 
 	[Fact]

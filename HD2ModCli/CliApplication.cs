@@ -2548,7 +2548,7 @@ public static class CliApplication
 				"1",
 				StringComparison.Ordinal);
 			var physBoneReports = new List<object>();
-			foreach (var outcome in physBoneEnabled && !invocation.Options.SourceSkeleton ? results : [])
+			foreach (var outcome in physBoneEnabled ? results : [])
 			{
 				if (outcome.Package.TocPath is null || string.IsNullOrWhiteSpace(outcome.MdlPath))
 					continue;
@@ -2700,7 +2700,6 @@ public static class CliApplication
 					conversion = new
 					{
 						components = invocation.Options.Components,
-						sourceSkeleton = invocation.Options.SourceSkeleton,
 						singleHd2Skeleton = invocation.Options.SingleHd2Skeleton,
                         mergeWristWeights = invocation.Options.MergeWristWeights,
                         wristWeightConfig = invocation.Options.ConversionConfig ?? VpkConversionConfig.ResolvePath(invocation.Options.ManagerRoot ?? AppContext.BaseDirectory),
@@ -3843,14 +3842,12 @@ public static class CliApplication
 
 		// 头部缩放：只在显式给了 `--head-scale` 时才构造一份 options —— 其余字段继续用
 		// RetargetOptions 的默认值（那就是发货配置），不传时行为与以前逐字节一致。
-        var native = options.SourceSkeleton
-            ? NativeSourceSkeleton.Convert(inputs, rig, avatar, options.ModelScale) : null;
         var single = options.SingleHd2Skeleton
             ? SingleHd2Skeleton.Convert(inputs, rig, avatar, options.ModelScale) : null;
         var retargetOptions = new RetargetOptions { ModelScale = options.ModelScale };
         if (options.HeadScale is { } headScale)
             retargetOptions = retargetOptions with { HeadScale = headScale };
-        var retarget = native?.Result ?? single?.Result
+        var retarget = single?.Result
             ?? SourceRetargetPipeline.Run(inputs, rig, null, retargetOptions);
         if (wristMerge is not null)
             retarget = retarget with { WristWeightMergeTargets = wristMerge.Bones.ToDictionary(b => b.SourceIndex, b => b.TargetIndex) };
@@ -3998,7 +3995,6 @@ public static class CliApplication
 
 		if (segmentationNotes.Count != 0)
 			package = package with { Warnings = [.. package.Warnings, .. segmentationNotes] };
-		if (native is not null && package.IsValid) native.WriteManifest(outputDirectory);
 		if (single is not null && package.IsValid) single.WriteManifest(outputDirectory);
 
 		// 顺手产出 `sections.json`：这个 patch 里每个 unit 的每个 section 落在 TOC 的哪个偏移、
@@ -4066,14 +4062,13 @@ public static class CliApplication
 		// （无名骨 source_extra_90、非 Biped 命名的 UN_Skirt_R_02…）。运行时的映射表只认
 		// ValveBiped，查不到就退化成"把源骨名当 HD2 骨名查"，必然查不到 ⇒ 整条链记「缺锚点」
 		// 被跳过。实测一份裙子上 25 条链死 5 条。
-		if (package.IsValid && retarget is not null && (retarget.ExtraBones.Count > 0 || native is not null))
+		if (package.IsValid && retarget is not null && retarget.ExtraBones.Count > 0)
 		{
 			try
 			{
 				PhysBoneRigSidecar.Write(
 					outputDirectory,
-					native is null ? PhysBoneRigSidecar.ScaleLinearParameters(SourceModelInspector.JiggleFacts(inputs.Model), options.ModelScale)
-						: PhysBoneRigSidecar.ForNativeSkeleton(SourceModelInspector.JiggleFacts(inputs.Model), options.ModelScale, native.Manifest),
+					PhysBoneRigSidecar.ScaleLinearParameters(SourceModelInspector.JiggleFacts(inputs.Model), options.ModelScale),
 					retarget.JiggleAnchors);
 			}
 			catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -4085,20 +4080,16 @@ public static class CliApplication
 			}
 		}
 
-		// QuatInterp driver rig（VRD 姿态驱动）：**双路线都产出**（2026-11-07 起）。
-		//  · native（--source-skeleton）：Source 段节点保留，名字按 manifest 换成导出名，M_p=I。
+		// QuatInterp driver rig（VRD 姿态驱动）：单骨架路线产出。
 		//  · single（--single-hd2-skeleton）：driver 骨已合成 extras 节点（Retargeter 产出
 		//    DriverFrames，名字/父/控制=最终节点名，M_p=两套骨架 bind 轴差），位置已折算米。
-		//  · 旧双链线（两者皆空）：不产出——网格蒙皮在原生骨+合成骨上，driver 转了也看不见，
+		//  · 原版格式（skeleton 皆空）：不产出——网格蒙皮在原生骨上，driver 转了也看不见，
 		//    容器保持历史字节（冻结基线）。
-		if (package.IsValid && (native is not null || single is not null))
+		if (package.IsValid && single is not null)
 		{
 			try
 			{
-				var driverFacts = native is not null
-					? PhysBoneDriverRigSidecar.ForNativeSkeleton(
-						SourceModelInspector.QuatInterpFacts(inputs.Model), options.ModelScale, native.Manifest)
-					: PhysBoneDriverRigSidecar.ForSingleSkeleton(single!.Result.DriverFrames, options.ModelScale);
+				var driverFacts = PhysBoneDriverRigSidecar.ForSingleSkeleton(single.Result.DriverFrames, options.ModelScale);
 				PhysBoneDriverRigSidecar.Write(outputDirectory, driverFacts);
 			}
 			catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -4137,9 +4128,7 @@ public static class CliApplication
 					Path.Combine(outputDirectory, "custom-model.json"),
 					JsonSerializer.Serialize(model, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }))
 					.ConfigureAwait(false);
-				if (native is null)
-				{
-					var latest = priorSnapshot;
+				var latest = priorSnapshot;
 				// 同 key 已存在就**替换**，否则追加。
 				// 追加会让"重跑同一个目录"在工作区里堆出重复的模型记录。
 				var existingDefinitions = latest.Document.ModelDefinitions;
@@ -4164,7 +4153,6 @@ public static class CliApplication
 						ModelDefinitions = replaced ? merged : [.. existingDefinitions, model],
 					},
 					default).ConfigureAwait(false);
-				}
 			}
 			catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
 			{
@@ -8793,7 +8781,6 @@ Unit 数据视图（只读；直接解析 Patch 内的 Unit 网格与骨骼，�
 	                   不传 = id 只由名字决定，会和库里其它没给命名空间的导入撞在一起
 	                   （转换器会在报告与 stderr 上明确警告）。
 	                   token 形如 vpk-060d479e4bc677d0，用于"只重转一批里的某一个包"。
-	    --source-skeleton  保留 L4D2 原生骨架，产出 source-skeleton.json；须配套生成动画工程
 	    --single-hd2-skeleton  单 HD2 骨架：模型与绑定骨位同步转换，配套原 batch 动画
 	    --conversion-config <config.toml>  可选：显式指定转换配置；默认读取管理器 config.toml
 	    config.toml [vpk_conversion].merge_wrist_weights = false（默认）；设 true 仅合并腕辅助骨权重

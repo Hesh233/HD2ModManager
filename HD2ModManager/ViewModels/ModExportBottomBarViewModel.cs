@@ -25,6 +25,7 @@ public sealed class ModExportBottomBarViewModel : BaseViewModel
 	private readonly LibrarySnapshot _snapshot;
 	private readonly NotificationService _notifications;
 	private readonly Action _requestClose;
+    private readonly Func<ModNodeId, string, Action<string>, Task<(string TemporaryPath, string TargetPath)?>>? _exportCompanion;
 
 	private string _targetPath;
 	private bool _includeOverwrite;
@@ -38,12 +39,14 @@ public sealed class ModExportBottomBarViewModel : BaseViewModel
 		ModNodeId rootNodeId,
 		string rootName,
 		NotificationService notifications,
-		Action requestClose)
+		Action requestClose,
+        Func<ModNodeId, string, Action<string>, Task<(string TemporaryPath, string TargetPath)?>>? exportCompanion = null)
 	{
 		_exporter = exporter ?? throw new ArgumentNullException(nameof(exporter));
 		_snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
 		_notifications = notifications ?? throw new ArgumentNullException(nameof(notifications));
 		_requestClose = requestClose ?? throw new ArgumentNullException(nameof(requestClose));
+        _exportCompanion = exportCompanion;
 
 		RootNodeId = rootNodeId;
 		RootName = string.IsNullOrWhiteSpace(rootName) ? "export" : rootName;
@@ -124,6 +127,26 @@ public sealed class ModExportBottomBarViewModel : BaseViewModel
 		if (dialog.ShowDialog() == true) TargetPath = dialog.FileName;
 	}
 
+    private static void PublishExportPair(string stagedModel, string target, (string TemporaryPath, string TargetPath)? companion)
+    {
+        var backup = target + ".previous-" + Guid.NewGuid().ToString("N");
+        var hadOriginal = File.Exists(target);
+        var published = false;
+        if (hadOriginal) File.Move(target, backup);
+        try
+        {
+            File.Move(stagedModel, target); published = true;
+            if (companion is { } pair) File.Move(pair.TemporaryPath, pair.TargetPath);
+        }
+        catch
+        {
+            if (published) File.Delete(target); // Only the file just published by this transaction.
+            if (hadOriginal) File.Move(backup, target);
+            throw;
+        }
+        // Keep the previous user export recoverable instead of silently deleting it.
+    }
+
 	private async Task RunExportAsync()
 	{
 		if (IsBusy)
@@ -163,22 +186,28 @@ public sealed class ModExportBottomBarViewModel : BaseViewModel
 		SetStatus("正在导出…");
 		try
 		{
-			// 快照与节点在 UI 线程取好；文件 IO 丢线程池，避免大包期间界面僵住。
+			var progress = new Progress<string>(SetStatus);
+            var companionZip = _exportCompanion is null ? null
+                : await _exportCompanion(RootNodeId, target, text => ((IProgress<string>)progress).Report(text)).ConfigureAwait(true);
+            // 快照与节点在 UI 线程取好；文件 IO 丢线程池，避免大包期间界面僵住。
 			var includeOverwrite = IncludeOverwrite;
 			var rootId = RootNodeId;
 			var snapshot = _snapshot;
-			var result = await Task.Run(
-				() => _exporter.ExportAsync(rootId, snapshot, target, includeOverwrite, CancellationToken.None).AsTask())
+			var temporaryModelZip = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target))!,
+                Path.GetFileNameWithoutExtension(target) + ".partial-" + Guid.NewGuid().ToString("N") + ".zip");
+            var result = await Task.Run(
+				() => _exporter.ExportAsync(rootId, snapshot, temporaryModelZip, includeOverwrite, CancellationToken.None).AsTask())
 				.ConfigureAwait(true);
 
-			_lastExportPath = result.ZipPath;
+			PublishExportPair(result.ZipPath, target, companionZip);
+            _lastExportPath = target;
 			OnPropertyChanged(nameof(HasExportPath));
 
 			var summary = $"已导出 {result.NodeCount} 个节点、{result.FileCount} 个文件。";
 			var warning = result.Warnings.Count == 0 ? string.Empty : $"（{result.Warnings.Count} 条提示：{result.Warnings[0]}）";
-			SetStatus(summary + warning);
-			_notifications.Show($"导出完成：{Path.GetFileName(result.ZipPath)}", NotificationLevel.Info, TimeSpan.FromSeconds(6));
-			LogService.Info($"Mod 导出完成：节点={RootName}，目标={result.ZipPath}，节点数={result.NodeCount}，文件数={result.FileCount}，Overwrite={includeOverwrite}。");
+			SetStatus(summary + warning + (companionZip is null ? string.Empty : $" 独立骨架/登记/profile 已同步，配套：{Path.GetFileName(companionZip.Value.TargetPath)}"));
+			_notifications.Show($"导出完成：{Path.GetFileName(target)}", NotificationLevel.Info, TimeSpan.FromSeconds(6));
+			LogService.Info($"Mod 导出完成：节点={RootName}，目标={target}，节点数={result.NodeCount}，文件数={result.FileCount}，Overwrite={includeOverwrite}。");
 			foreach (var warningText in result.Warnings)
 				LogService.Warn($"Mod 导出提示（{RootName}）：{warningText}");
 		}

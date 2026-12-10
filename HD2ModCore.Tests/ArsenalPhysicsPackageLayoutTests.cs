@@ -94,7 +94,7 @@ public sealed class ArsenalPhysicsPackageLayoutTests
     {
         InTemp(root =>
         {
-            foreach (var feature in new[] { LuaAddonCatalog.Wardrobe(), LuaAddonCatalog.AttachmentFix("return {testProfile=true}") })
+            foreach (var feature in new[] { LuaAddonCatalog.Wardrobe() })
             {
                 var folder = LuaAddonPackageExport.Export(root, feature);
                 Assert.False(File.Exists(Path.Combine(folder, "manifest.json")));

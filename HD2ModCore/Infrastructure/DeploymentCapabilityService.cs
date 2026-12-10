@@ -32,7 +32,15 @@ public sealed class DeploymentCapabilityService
 			TryDelete(target);
 			if (TryCreateSymbolicLink(target, source, out var symbolicLinkError, out var symbolicLinkPermissionDenied))
 				return new DeploymentCapability(true, DeploymentMethod.SymbolicLink, "符号链接测试通过。", null);
-			return DeploymentCapability.Unavailable($"硬链接不可用：{hardLinkError}; 符号链接不可用：{symbolicLinkError}", symbolicLinkPermissionDenied);
+			// 两个链接方式都不可用时退回复制：跨卷（Mod 库与游戏 Data 不在同一盘）且当前
+			// 进程没有创建符号链接的特权，是真实部署里最常见的组合。复制虽然占磁盘、
+			// 内容改动后需要重新部署，但它是唯一还能把文件送进游戏目录的路径 ——
+			// 不复制就意味着"上传成功但游戏里看不到"，比多占一点磁盘糟糕得多。
+			if (TryCopyFile(target, source, out var copyError))
+				return new DeploymentCapability(true, DeploymentMethod.Copy,
+					"Mod 库与游戏 Data 不在同一卷且无法创建符号链接，已改用复制部署（内容变更后需要重新部署）。",
+					null);
+			return DeploymentCapability.Unavailable($"硬链接不可用：{hardLinkError}; 符号链接不可用：{symbolicLinkError}; 复制不可用：{copyError}", symbolicLinkPermissionDenied);
 		}
 		catch (Exception exception)
 		{
@@ -76,6 +84,21 @@ public sealed class DeploymentCapabilityService
 	private static void TryDelete(string path)
 	{
 		try { if (File.Exists(path) || Directory.Exists(path)) File.Delete(path); } catch { }
+	}
+
+	private static bool TryCopyFile(string target, string source, out string? error)
+	{
+		try
+		{
+			File.Copy(source, target, overwrite: true);
+			error = null;
+			return true;
+		}
+		catch (Exception exception)
+		{
+			error = exception.Message;
+			return false;
+		}
 	}
 
 	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]

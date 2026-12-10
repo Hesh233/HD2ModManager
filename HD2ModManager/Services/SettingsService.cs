@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using HD2ModCore.Domain;
@@ -32,9 +33,22 @@ namespace HD2ModManager.Services
             public DateTime? LastGameDataIndexCheckUtc { get; set; }
             public int GameDataIndexCheckIntervalHours { get; set; } = 24;
             public bool AutoImportToActiveProfile { get; set; } = true;
-            // 缺失字段的旧设置也按关闭处理；读取不会自动改写 settings.json。
-            public bool AskToInstallSkeletonAnimation { get; set; } = false;
+            // 是否在输入倍率时打开「倍率视界」对比窗口（左：按倍率实时渲染的输入模型；右：固定大小的 B-01 护甲静态参考图）。
+            // 默认开启，导入时可用倍率视界对比；读取旧配置缺字段时按开启处理。
+            public bool EnableScaleVisionCompare { get; set; } = true;
+            // 全局唯一主骨架（单骨架动画 Mod 的 Guid）。缺失/空字符串表示没有设置主骨架。
+            public string? PrimarySkeletonModId { get; set; }
+            // 缺失字段的旧设置也按开启处理；读取不会自动改写 settings.json。
+            public bool AskToInstallSkeletonAnimation { get; set; } = true;
+            // 双骨架已弃用（2026-11-24）：字段仅保留，用于读取并原样写回老 settings.json，
+            // 不再影响任何界面或转换行为。新代码请勿再引用。
             public bool EnableDualSkeletonAnimationVersion { get; set; } = false;
+            // Patch 骨架转换开关。可空以区分「从没设过」与「显式关闭」。
+            public bool? EnablePatchSkeletonConversion { get; set; }
+            // Patch 骨架转换的缩放模式：关闭（默认）= 保留来源比例的逐骨定位；
+            // 开启 = 以根骨等比缩放、子骨继承、再补偿高度使接地与缩放前一致。
+            // 可空以区分「从没设过」与「显式关闭」，老配置按默认开启处理。
+            public bool? PatchSkeletonUniformRootScale { get; set; }
             // 列表顶部的自动分类筛选条是否显示。默认开。
             public bool CategoryFilterEnabled { get; set; } = true;
             // 用户自建分类，以及"某个 Mod 手动归到哪个分类"的覆盖（Mod Guid → 分类键）。
@@ -48,8 +62,8 @@ namespace HD2ModManager.Services
         // 旧口径 0=独占 / 1=外置 / 2=真映射；新口径 0=关闭 / 1=独占 / 2=外置。
         // 没有这个字段（null/0）的存档一律按旧口径翻译，见 ArmorMappingModes.MigrateStoredValue。
         public int? MappingModeSchema { get; set; }
-        // 总开关：是否启用「管理器内置 lua 类功能」。关闭时管理器永不占用 boot 入口。
-        // 可空是为了区分"从没存过"（老配置，按默认开）与"显式关掉"。
+        // 历史内置 Lua 开关：保留已有 bool 及缺省语义，设置页不再提供它。
+        // 可空仍区分"从没存过"与"显式关掉"；两个模式的选项/归一不再依赖此值。
         public bool? BuiltInLuaEnabled { get; set; }
         // 物理骨骼模式（PhysicsMode 的整数值）。null 表示尚未设置 ⇒ 默认关闭。
         public int? PhysicsMode { get; set; }
@@ -60,6 +74,9 @@ namespace HD2ModManager.Services
             // 存成 JSON 会变成 1.1428571428571428；可空能让"没动过"这件事保持可辨认，
             // 也就不会因为一次读写的往返把它截断成别的数。
             public double? HeadScale { get; set; }
+            // 完整保留本版本尚不认识的设置（包括 bool / 嵌套对象）；普通设置更新及 Clone 不丢字段。
+            [JsonExtensionData]
+            public Dictionary<string, JsonElement>? ExtensionData { get; set; }
         }
 
         public const string DefaultAssetMetadataRepository = GitHubAssetMetadataSyncService.DefaultRepositoryRawBaseUrl;
@@ -163,11 +180,10 @@ namespace HD2ModManager.Services
         }
 
         /// <summary>
-        /// 内置 Lua 功能外置包的固定根目录：<c>%LOCALAPPDATA%\HD2ModManager\LuaPackages</c>。
-        /// 每个功能一个子目录（<c>physbone</c> / <c>wardrobe</c>），各自再分 <c>lua版</c> 与 <c>patch版</c>。
+        /// 外置运行时包的固定根目录：<c>%LOCALAPPDATA%\HD2ModManager\LuaPackages</c>。
+        /// 外观映射沿用 <c>wardrobe</c>；成套 R24 物理 ZIP 放在 <c>physbone-r24</c>，不删除旧目录。
         ///
-        /// 为什么不跟随"默认导出路径"：那个是给转换产物用的，混在一起用户会分不清
-        /// "哪个文件是要拖进 mod 库的"。这里固定、可预期，且每次导出整目录重建。
+        /// 不跟随"默认导出路径"：那个是给转换产物用的，外置运行时包在这里由用户手动导入库。
         /// </summary>
         public static string GetLuaPackagesDirectory()
         {
@@ -298,15 +314,25 @@ namespace HD2ModManager.Services
             catch { return false; }
         }
 
-        public static bool GetEnableDualSkeletonAnimationVersion() => LoadAll()?.EnableDualSkeletonAnimationVersion ?? false;
+        public static bool GetEnablePatchSkeletonConversion()
+            => LoadAll()?.EnablePatchSkeletonConversion ?? true;
 
-        public static bool SetEnableDualSkeletonAnimationVersion(bool enabled)
+        public static bool SetEnablePatchSkeletonConversion(bool enabled)
         {
-            try { Update(model => model.EnableDualSkeletonAnimationVersion = enabled); return true; }
+            try { Update(model => model.EnablePatchSkeletonConversion = enabled); return true; }
             catch { return false; }
         }
 
-        public static bool GetAskToInstallSkeletonAnimation() => LoadAll()?.AskToInstallSkeletonAnimation ?? false;
+        /// <summary>Patch 骨架转换是否使用「根骨等比缩放 + 子骨继承 + 接地补偿」。默认开启。</summary>
+        public static bool GetPatchSkeletonUniformRootScale() => LoadAll()?.PatchSkeletonUniformRootScale ?? true;
+
+        public static bool SetPatchSkeletonUniformRootScale(bool enabled)
+        {
+            try { Update(model => model.PatchSkeletonUniformRootScale = enabled); return true; }
+            catch { return false; }
+        }
+
+        public static bool GetAskToInstallSkeletonAnimation() => LoadAll()?.AskToInstallSkeletonAnimation ?? true;
 
         public static bool SetAskToInstallSkeletonAnimation(bool enabled)
         {
@@ -319,6 +345,36 @@ namespace HD2ModManager.Services
         public static bool SetAutoImportToActiveProfile(bool enabled)
         {
             try { Update(model => model.AutoImportToActiveProfile = enabled); return true; }
+            catch { return false; }
+        }
+
+        /// <summary>是否在单骨架导入的倍率输入步骤打开倍率视界对比窗口。默认开启。</summary>
+        public static bool GetEnableScaleVisionCompare() => LoadAll()?.EnableScaleVisionCompare ?? true;
+
+        public static bool SetEnableScaleVisionCompare(bool enabled)
+        {
+            try { Update(model => model.EnableScaleVisionCompare = enabled); return true; }
+            catch { return false; }
+        }
+
+        /// <summary>全局唯一主骨架 Mod 的 Guid；null 表示当前没有主骨架。</summary>
+        public static string? GetPrimarySkeletonModId()
+        {
+            try
+            {
+                var id = LoadAll()?.PrimarySkeletonModId;
+                return string.IsNullOrWhiteSpace(id) ? null : id;
+            }
+            catch { return null; }
+        }
+
+        public static bool SetPrimarySkeletonModId(string? modId)
+        {
+            try
+            {
+                Update(model => model.PrimarySkeletonModId = string.IsNullOrWhiteSpace(modId) ? null : modId);
+                return true;
+            }
             catch { return false; }
         }
 
@@ -357,7 +413,7 @@ namespace HD2ModManager.Services
                         ? ArmorMappingMode.ExternalLuaEntry
                         : ArmorMappingModes.Default;
                 }
-                // 总开关关闭时「独占」不可选 ⇒ 收敛到外置，避免存着一个用不了的档。
+                // 历史「独占」统一收敛到外置；读取不写回，关闭与未知值仍关闭。
                 mode = ArmorMappingModes.Normalize((int)mode, GetBuiltInLuaEnabled());
             }
             catch
@@ -389,8 +445,8 @@ namespace HD2ModManager.Services
         }
 
         /// <summary>
-        /// 总开关「启用管理器内置 lua 类功能」。默认开（保持既有行为）。
-        /// 关闭时管理器**永不占用 boot 入口**，所有内置 Lua 功能只能以外置补丁包形式存在。
+        /// 兼容历史内置 Lua 开关，保留已存 bool 与原缺省语义；设置页不再提供该项。
+        /// 该值不再决定映射/物理的可选模式或默认值，不在读取时强制修改用户设置。
         /// </summary>
         public static bool GetBuiltInLuaEnabled()
         {
@@ -407,8 +463,7 @@ namespace HD2ModManager.Services
             try
             {
                 Update(model => model.BuiltInLuaEnabled = enabled);
-                // 关掉总开关后，"独占"档不再合法 ⇒ 把已存的模式一并收敛，
-                // 否则下次打开设置页会显示一个选项里不存在的值。
+                // 保留历史兼容调用的同步语义；模式本身已统一归一，关闭不会被强制开启。
                 if (!enabled)
                 {
                     if (GetArmorMappingMode() == ArmorMappingMode.ExclusiveLuaEntry)
@@ -446,7 +501,7 @@ namespace HD2ModManager.Services
 
         /// <summary>
         /// 读取物理骨骼模式并同步到 <see cref="LuaDeploymentService.PhysicsMode"/>。
-        /// 总开关关闭时恒为外置入口（那一档是唯一合法的）。
+        /// 历史独占值收敛到外置；关闭与未知值仍关闭，读取不写回。
         /// </summary>
         public static PhysicsMode GetPhysicsMode()
         {
@@ -469,6 +524,8 @@ namespace HD2ModManager.Services
 
         public static bool SetPhysicsMode(PhysicsMode mode)
         {
+            // 与读取口径一致；保留关闭意图，历史独占值不再写回不可选模式。
+            mode = PhysicsModes.Normalize((int)mode, GetBuiltInLuaEnabled());
             LuaDeploymentService.PhysicsMode = mode;
             try
             {

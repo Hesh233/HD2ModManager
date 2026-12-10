@@ -205,6 +205,16 @@ DROP TABLE IF EXISTS game_data_unit_part_scans;
 		await DropColumnIfPresentAsync(connection, "game_data_unit_parts", "authority_piece_type", cancellationToken).ConfigureAwait(false);
 
 		await SetMetaAsync(connection, "schema_version", SchemaVersion.ToString(), cancellationToken).ConfigureAwait(false);
+
+		// **全新库也要盖权威件表的结构章。**
+		// DropStaleAuthorityTablesAsync 在 meta 表还不存在时（也就是全新建库的第一次调用）
+		// 走的是"全新库，什么都不用丢"的早退分支，于是 authority_pieces_schema 从来没被写进去。
+		// 一次重建里 EnsureCreatedAsync 会被调用两次（基础索引一次、高级装备索引一次），
+		// 第二次就把"没有版本号"当成旧库：把刚插入的 kits / pieces 整表 DROP 掉再建出空表，
+		// 权威装备关系全丢——高级装备索引因此枚举出 0 个 unit、部位事实 0 条，
+		// CLI 的 postcondition 永远失败，用户看到的就是"重建资产失败"。
+		// 建表之后无条件盖一次章，让新库与已迁移库落到同一个状态。
+		await SetMetaAsync(connection, AuthoritySchemaMetaKey, AuthoritySchemaVersion, cancellationToken).ConfigureAwait(false);
 	}
 
 	private static async Task AddColumnIfMissingAsync(

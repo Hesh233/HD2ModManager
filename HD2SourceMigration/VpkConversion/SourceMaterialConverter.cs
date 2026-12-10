@@ -698,12 +698,12 @@ public sealed class SourceMaterialConverter
 	/// </para>
 	/// </summary>
 	private readonly System.Collections.Concurrent.ConcurrentDictionary<
-		(ulong Hash, int Length, bool Srgb), byte[]> bc7ByContent = new();
+		(ulong Hash, int Width, int Height, bool Srgb), byte[]> bc7ByContent = new();
 
 	/// <summary>按内容去重的 BC7 编码，返回完整 DDS（148 字节头 + 像素）。</summary>
 	private byte[] EncodeBc7Deduplicated(byte[] rgba, int width, int height, bool srgb)
 	{
-		var key = (HashRgba(rgba), rgba.Length, srgb);
+		var key = (HashRgba(rgba), width, height, srgb);
 		return bc7ByContent.GetOrAdd(
 			key,
 			_ => encoder.EncodeToBc7(Hd2TextureAsset.BuildDds(width, height, Rgba8Unorm, [rgba]), srgb));

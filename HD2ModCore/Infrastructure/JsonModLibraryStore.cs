@@ -116,11 +116,31 @@ public sealed class JsonModLibraryStore : IModLibraryStore
 		}
 	}
 
-	private async ValueTask<LibrarySnapshot?> TryLoadCoreAsync(CancellationToken cancellationToken)
+	// Reconcile the existing two-document store transaction first, but never repair or migrate
+	// Profile data to infer that an interrupted import is unreferenced.
+	internal async ValueTask<LibrarySnapshot> LoadForImportRecoveryAsync(CancellationToken cancellationToken)
+	{
+		var gate = GetFileGate();
+		await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+		try
+		{
+			return (await TryLoadCoreAsync(cancellationToken, readOnlyProfiles: true).ConfigureAwait(false))!;
+		}
+		finally { gate.Release(); }
+	}
+
+	private async ValueTask<LibrarySnapshot?> TryLoadCoreAsync(CancellationToken cancellationToken, bool readOnlyProfiles = false)
 	{
 		await RecoverPendingTransactionCoreAsync(cancellationToken).ConfigureAwait(false);
 		if (!File.Exists(SnapshotPath))
 		{
+			if (readOnlyProfiles)
+			{
+				if (File.Exists(Path.Combine(_paths.DataDirectory, "library", "library.json")))
+					throw new InvalidDataException("仍有旧版模组库索引，不能确认未完成导入的配置引用。");
+				var state = await _profileStore.LoadForImportRecoveryAsync(cancellationToken).ConfigureAwait(false);
+				return new LibrarySnapshot(CurrentVersion, DateTimeOffset.UtcNow, new Dictionary<ModNodeId, ModNode>(), state.Profiles, state.ActiveProfileId);
+			}
 			if (!_allowLegacyMigration)
 			{
 				return null;
@@ -143,6 +163,7 @@ public sealed class JsonModLibraryStore : IModLibraryStore
 			var fileSnapshot = JsonSerializer.Deserialize<LibraryFileSnapshot>(json, SerializerOptions);
 			if (fileSnapshot is null)
 			{
+				if (readOnlyProfiles) throw new InvalidDataException("模组库索引为空，不能自动恢复导入。");
 				return null;
 			}
 
@@ -151,7 +172,9 @@ public sealed class JsonModLibraryStore : IModLibraryStore
 				throw new InvalidDataException($"Unsupported library data version. Expected {CurrentVersion}.");
 			}
 
-			var profileState = await LoadProfilesAsync(Array.Empty<Profile>(), cancellationToken).ConfigureAwait(false);
+			var profileState = readOnlyProfiles
+				? await _profileStore.LoadForImportRecoveryAsync(cancellationToken).ConfigureAwait(false)
+				: await LoadProfilesAsync(Array.Empty<Profile>(), cancellationToken).ConfigureAwait(false);
 			return new LibrarySnapshot(fileSnapshot.Version, fileSnapshot.SavedUtc, fileSnapshot.Nodes, profileState.Profiles, profileState.ActiveProfileId);
 		}
 		catch (JsonException exception)

@@ -128,7 +128,7 @@ public partial class ModDetailsPageViewModel
 				// ④ 导入：导入之后目录才算"库里的条目"，路径也可能被规范化，所以后面一律用库里的路径。
 				task?.UpdateStage("正在导入新 Mod");
 				var imported = await new ImportService(_library, informationCenter: _library.InformationCenter,
-					onError: message => operation.Status = "已生成，但导入失败：" + message)
+					onError: message => operation.Status = "已生成，但导入失败：" + message, profiles: _profiles)
 					.ImportPathAsync(modDirectory, token);
 				if (imported.Count == 0)
 					throw new InvalidOperationException("新 Mod 导入失败；请查看输出目录后重试。");

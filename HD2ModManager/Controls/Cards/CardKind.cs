@@ -20,6 +20,7 @@ public enum CardKind
     ModHeader,
     ModDescription,
     SectionalActions,
+    PrimarySkeleton,
     VpkComponents,
     UserStatus,
     AssetTags,

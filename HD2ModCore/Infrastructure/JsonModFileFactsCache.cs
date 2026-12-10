@@ -20,7 +20,10 @@ namespace HD2ModCore.Infrastructure;
 // A sidecar owners.index (generation → covered nodes) makes invalidation a single O(1) lookup.
 public sealed class JsonModFileFactsCache : IModFileFactsCache
 {
-	private const string ProducerVersion = "filesystem-v1";
+	private const string ProducerVersionBase = "filesystem-v1";
+	/// <summary>算这份事实的那份代码；换了构建就换值，缓存随之失效（见 <see cref="CacheProducerIdentity"/>）。</summary>
+	private static readonly string ProducerVersion =
+		CacheProducerIdentity.Of(ProducerVersionBase, typeof(JsonModFileFactsCache));
 	private const int SchemaVersion = 1;
 	private const int OwnersVersion = 1;
 	// 故意不用 .json 扩展名：旧版全量扫描和 JsonModInformationCache 的通配都按 *.json 枚举，
@@ -56,9 +59,17 @@ public sealed class JsonModFileFactsCache : IModFileFactsCache
 		if (!File.Exists(path)) return null;
 		await using var stream = File.OpenRead(path);
 		using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
-		if (document.RootElement.TryGetProperty("facts", out _))
-			return document.RootElement.Deserialize<CacheEnvelope>(Options)?.Facts;
-		return document.RootElement.Deserialize<PatchFileIndex>(Options);
+		if (!document.RootElement.TryGetProperty("facts", out _))
+		{
+			// 没有信封的老文件：连"这是哪份代码算的"都无从判断，按未命中处理。下次生产会覆盖同一个路径。
+			return null;
+		}
+		var envelope = document.RootElement.Deserialize<CacheEnvelope>(Options);
+		// 生产者换了（DLL 被重新构建）或信封格式变了：这份事实是别的代码算出来的，不能再喂给部署计划。
+		// 不删文件：同一个 generation 的下一次生产会写回同一路径。
+		if (envelope is null || envelope.SchemaVersion != SchemaVersion || envelope.ProducerVersion != ProducerVersion)
+			return null;
+		return envelope.Facts;
 	}
 
 	public async ValueTask SaveAsync(string generation, PatchFileIndex facts, CancellationToken cancellationToken = default)

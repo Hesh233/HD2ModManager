@@ -59,6 +59,7 @@ namespace HD2ModManager.ViewModels
         private IReadOnlyList<VpkBulkRebuildTarget> _bulkVpkRebuildTargets = [];
         public bool HasBulkVpkRebuildBottomBar => _bulkVpkRebuildOperation is not null;
         private readonly SemaphoreSlim _importProcessGate = new(1, 1);
+        private readonly Task<bool> _libraryStartup;
         private int _pageRefreshQueued;
 
         private PageViewModel? _leftPage;
@@ -260,6 +261,13 @@ namespace HD2ModManager.ViewModels
                 optionActivations: optionActivations);
             _deploymentCoordinator.StatusChanged += OnDeploymentStatusChanged;
             _profileService.ActiveProfileDeploymentRequired += (_, _) => _deploymentCoordinator.NotifyActiveProfileChanged();
+            _profileService.DeploymentWaiter = async cancellationToken =>
+            {
+                // FlushAsync 会立即跳过稳定窗口并等 worker 跑完 —— 上传动画提交后
+                // 必须知道部署到底成没成，否则失败会被静默吞掉。
+                var status = await _deploymentCoordinator.FlushAsync(cancellationToken).ConfigureAwait(false);
+                return status;
+            };
             _profileService.ActiveProfileDeactivationRequired += (_, _) => _ = _deploymentCoordinator.DeactivateAsync();
             _libraryService.ModContentFactsChanged += (_, change) =>
             {
@@ -345,7 +353,7 @@ namespace HD2ModManager.ViewModels
             QueueWorkspacePagePrewarm();
             // 启动维护不得阻塞 ShellViewModel 构造；库元数据、同步、稳定投影按顺序在后台执行。
             // 启动检查在构造函数返回后才调度，避免 async 方法首个 await 前的同步工作阻塞 UI。
-            _ = Task.Run(() => InitializeLibraryAndRunStartupChecksAsync(configDir, _lifetimeCancellation.Token));
+            _libraryStartup = Task.Run(() => InitializeLibraryAndRunStartupChecksAsync(configDir, _lifetimeCancellation.Token));
             _ = Task.Run(() => CheckGameDataIndexOnStartupAsync(_lifetimeCancellation.Token));
         }
 
@@ -358,7 +366,7 @@ namespace HD2ModManager.ViewModels
             {
                 if (Volatile.Read(ref _disposed) != 0) return;
                 // Build data-only list state after the home page has rendered; no workspace view is created here.
-                _profileWorkspacePage ??= new ProfilePageViewModel(_profileService, _libraryService, _derivedState, _selection, _bottomBar);
+                _profileWorkspacePage ??= new ProfilePageViewModel(_profileService, _libraryService, _derivedState, _selection, _bottomBar, _backgroundTasks);
                 if (_libraryWorkspacePage is null)
                 {
                     _libraryWorkspacePage = new LibraryPageViewModel(_libraryService, _derivedState, _selection, _profileService, _notificationService, importCommand: ImportCommand);
@@ -415,7 +423,7 @@ namespace HD2ModManager.ViewModels
             return (profile, library, CreateArmorRegistryPage());
         }
 
-        private async Task InitializeLibraryAndRunStartupChecksAsync(string configDir, CancellationToken cancellationToken)
+        private async Task<bool> InitializeLibraryAndRunStartupChecksAsync(string configDir, CancellationToken cancellationToken)
         {
 			var startupClock = Stopwatch.StartNew();
             try
@@ -424,6 +432,22 @@ namespace HD2ModManager.ViewModels
                 {
                     _ = System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
                         _notificationService.Show("游戏目录不正确或尚未设置。请在设置页点击“重置”按钮，让程序自动查找游戏目录。", NotificationLevel.Warning, TimeSpan.FromSeconds(10)));
+                }
+                // Do not expose or scan interrupted payloads before checking their journal and every saved Profile.
+                var recovery = await PendingLibraryImport.RecoverAsync(SettingsService.CreateStoragePaths(), cancellationToken).ConfigureAwait(false);
+                foreach (var warning in recovery.Warnings) LogService.Warn(warning);
+                foreach (var backup in recovery.Backups) LogService.Info($"未完成导入的恢复记录：{backup}");
+                if (recovery.IsolatedCount > 0)
+                {
+                    var message = $"已隔离 {recovery.IsolatedCount} 个未完成导入的 Mod；已有配置未改动，可以重新导入。";
+                    LogService.Info(message);
+                    _notificationService.Show(message, NotificationLevel.Info, TimeSpan.FromSeconds(10));
+                }
+                if (recovery.PrunedBatches > 0 || recovery.ArchivedOrphans > 0)
+                {
+                    // 这两类残留任何一页都不会显示，只在启动日志里记账（orphan 目录可原样取回）。
+                    LogService.Info($"启动清理：已回滚的导入残留 {recovery.PrunedBatches} 批；"
+                        + $"无索引的库目录 {recovery.ArchivedOrphans} 个（归档在 .hd2modmanager\\import-recovery\\quarantine\\orphans）。");
                 }
                 await _libraryService.LoadAsync(buildDerivedData: false, cancellationToken).ConfigureAwait(false);
 				LogStartupCheckpoint("库快照加载", startupClock);
@@ -444,16 +468,19 @@ namespace HD2ModManager.ViewModels
                 // fire-and-forget：它与库页缩略图刷新幂等且与顺序无关，抢不到先后也不影响正确性；
                 // 放在这里是为了让"旧键改名"有机会抢在库页刷新之前完成，升级首启因此不必重生成整库缩略图。
                 _ = Task.Run(() => SweepThumbnailCacheAsync(cancellationToken), CancellationToken.None);
+                return true;
             }
             catch (OperationCanceledException)
             {
                 LogService.Info("启动模组库元数据加载已取消。");
+                return false;
             }
             catch (Exception exception)
             {
                 LogService.Error($"启动模组库元数据加载失败：{exception}");
                 _ = System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
-                    _notificationService.Show("已启动，但模组库元数据加载失败；可在库页刷新后重试。", NotificationLevel.Warning, TimeSpan.FromSeconds(8)));
+                    _notificationService.Show($"模组库启动检查未完成，未继续导入或部署：{exception.Message}", NotificationLevel.Warning, TimeSpan.FromSeconds(12)));
+                return false;
             }
             finally
             {
@@ -810,7 +837,7 @@ namespace HD2ModManager.ViewModels
             LeftPageType = WorkspacePageType.CrossArmorPlan;
             RightPageType = WorkspacePageType.CrossArmorPlan;
             LeftPage = plan;
-            plan.AttachCandidateOutput(new CrossArmorCandidateOutputPageViewModel(plan, _notificationService, _backgroundTasks, _libraryService));
+            plan.AttachCandidateOutput(new CrossArmorCandidateOutputPageViewModel(plan, _notificationService, _backgroundTasks, _libraryService, _profileService));
             RightPage = null;
             UpdateModeFromSlots();
             RaiseSlotFlags();
@@ -868,6 +895,9 @@ namespace HD2ModManager.ViewModels
                 var status = await _deploymentCoordinator.FlushAsync(cancellationToken).ConfigureAwait(false);
                 if (status.Stage != ProfileDeploymentStage.Completed)
                     LogService.Error($"启动部署未完成：{status.Message ?? status.Stage.ToString()}。");
+                else
+                    // 成功也要留痕：只有失败有日志时，"这次到底应用了没有"只能靠读 activation-state.json 才知道。
+                    LogService.Info($"启动部署完成：配置修订={status.TargetRevision}，结果={(status.ApplyResult?.Success == true ? "成功" : "无变更")}，操作={status.ApplyResult?.Operations.Count ?? 0}，问题={status.ApplyResult?.Issues.Count ?? 0}。");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
             catch (Exception exception)
@@ -980,7 +1010,9 @@ namespace HD2ModManager.ViewModels
                 rootNodeId,
                 node.Metadata.Name ?? modName,
                 _notificationService,
-                ClearModExportBottomBar);
+                ClearModExportBottomBar,
+                (id, target, stage) => IndependentSkeletonWorkflowService.ExportCompanionAsync(_libraryService, _profileService,
+                    _derivedState.InformationCenter, id, target, stage, _lifetimeCancellation.Token));
 
             RegisterModExportRow("mod-export-target", ModExportBottomBarRowKind.Target, insertAtRow: 1);
             RegisterModExportRow("mod-export-options", ModExportBottomBarRowKind.Options);
@@ -1023,6 +1055,14 @@ namespace HD2ModManager.ViewModels
             var page = CreateArmorRegistryPage();
             await page.InitializeAsync();
             await page.BeginExternalWorkspaceEditAsync();
+        }
+
+        internal async Task<bool> BeginExistingArmorRegistryWorkspaceEditAsync()
+        {
+            // Do not initialize/prune a new mapping page just to edit one explicitly chosen target.
+            if(_armorRegistryWorkspacePage is null)return false;
+            await _armorRegistryWorkspacePage.BeginExternalWorkspaceEditAsync();
+            return true;
         }
 
         public void EndArmorRegistryWorkspaceEdit() => _armorRegistryWorkspacePage?.EndExternalWorkspaceEdit();
@@ -1101,6 +1141,11 @@ namespace HD2ModManager.ViewModels
 
         public async System.Threading.Tasks.Task ProcessImportQueueAsync(string[] paths)
         {
+            if (!await _libraryStartup)
+            {
+                _notificationService.Show("模组库启动检查未完成，请查看消息中心后重启管理器再导入。", NotificationLevel.Warning, TimeSpan.FromSeconds(8));
+                return;
+            }
             UiPerformanceDiagnostics.RecordBurst(
                 "Import.QueueRequest",
                 $"paths={paths.Length}",
@@ -1238,6 +1283,13 @@ namespace HD2ModManager.ViewModels
 
                 if (libraryChanged)
                 {
+                    var addedToActive = 0;
+                    var activeProfileUpdated = false;
+                    var hasCompanions = false;
+                    // A content commit can notify deployment before Python has finished writing
+                    // avatar/profile data. Hold the deployment lane until the paired snapshot is final.
+                    using (_deploymentCoordinator.BeginBulkUpdate())
+                    {
                     // ImportPathAsync already commits the copied filesystem nodes and
                     // the matching snapshot. Synchronizing the whole library here would
                     // rediscover the same batch and publish a second content change.
@@ -1255,9 +1307,16 @@ namespace HD2ModManager.ViewModels
                                 cancellationToken: _lifetimeCancellation.Token).ConfigureAwait(false);
                         }
                     }
+                    var synchronizationIds = affectedNodeIds.Select(id => id.Value.ToString("N"))
+                        .Concat(importedModIds).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    // First replace stale companion references so auto-profile filtering sees
+                    // the final pair. Runtime/delivery work waits until after profile insertion.
+                    var independentProfilesSynchronized = await IndependentSkeletonWorkflowService.SynchronizeImportedAsync(_libraryService, _profileService,
+                        synchronizationIds, _lifetimeCancellation.Token, synchronizeRuntime: false).ConfigureAwait(false);
                     _libraryService.NotifyImportCompleted();
                     if (SettingsService.GetAutoImportToActiveProfile() && importedModIds.Count > 0 && _profileService.ActiveProfile is not null)
                     {
+                        activeProfileUpdated = true;
                         using (UiPerformanceDiagnostics.Measure(
                             "Import.AutoProfileAndDeploy",
                             thresholdMilliseconds: 100,
@@ -1266,17 +1325,25 @@ namespace HD2ModManager.ViewModels
                             await _profileService.ReloadFromLibraryAsync(_lifetimeCancellation.Token).ConfigureAwait(false);
                             var deployable = importedModIds
                                 .Where(id => _libraryService.Get(id)?.Capabilities.CanJoinProfile == true)
+                                .Where(id => !independentProfilesSynchronized.SupersededIds.Contains(id))
                                 .ToArray();
                             if (deployable.Length > 0)
-                            {
-                                var added = await _profileService.AddModsToActiveAsync(deployable, _lifetimeCancellation.Token).ConfigureAwait(false);
-                                if (added > 0)
-                                {
-                                    LogService.Info($"导入后自动加入活动配置：新增={added}，选项/装饰未加入配置。即将统一部署一次。");
-                                    await _deploymentCoordinator.FlushAsync(_lifetimeCancellation.Token).ConfigureAwait(false);
-                                }
-                            }
+                                addedToActive = await _profileService.AddModsToActiveAsync(deployable, _lifetimeCancellation.Token).ConfigureAwait(false);
                         }
+                    }
+                    // Exactly one runtime/delivery synchronization per import queue, after the
+                    // optional active-profile insertion. Manual profile-add paths remain separate.
+                        await IndependentSkeletonWorkflowService.SynchronizeImportedAsync(_libraryService, _profileService,
+                            synchronizationIds, _lifetimeCancellation.Token).ConfigureAwait(false);
+                        hasCompanions = independentProfilesSynchronized.HasCompanions;
+                    }
+                    if (activeProfileUpdated && (addedToActive > 0 || hasCompanions))
+                    {
+                        // An existing companion can have been replaced in the profile before AddMods returns zero.
+                        // Respect the user's existing auto-import/deploy setting, and flush the final paired snapshot once.
+                        if (addedToActive == 0) _profileService.RequestActiveProfileDeployment();
+                        LogService.Info($"导入后活动配置同步：新增={addedToActive}，独立登记同步={hasCompanions}。统一部署最终配套一次。");
+                        await _deploymentCoordinator.FlushAsync(_lifetimeCancellation.Token).ConfigureAwait(false);
                     }
                     QueueCurrentPageRefresh("导入后库同步完成");
                 }
@@ -1922,6 +1989,7 @@ namespace HD2ModManager.ViewModels
                     var added = await _profileService.AddModsToSelectedAsync(ids, task.CancellationToken);
                     task.MarkCompleted();
                     _notificationService.Show($"已加入正在编辑的配置：{added} 个 Mod");
+                    await SyncSkeletonPhysicsOnProfileAddAsync(ids, task.CancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -2120,6 +2188,7 @@ namespace HD2ModManager.ViewModels
                 {
                     task.MarkCompleted();
                     _notificationService.Show($"已加入正在编辑的配置：{modName}");
+                    await SyncSkeletonPhysicsOnProfileAddAsync([modId], task.CancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
@@ -2227,6 +2296,38 @@ namespace HD2ModManager.ViewModels
             }
         }
 
+        // “加入正在编辑的配置”后，把物理 layout 写进随包 R17/R15 Lua，并回写实际交付包（R17/R18）的 avatar/物理数据。
+        // 配置写入已经成功后，这里失败只告警，不回滚已完成的 profile 操作。
+        private async Task SyncSkeletonPhysicsOnProfileAddAsync(IEnumerable<string> modIds, CancellationToken token)
+        {
+            foreach (var id in modIds.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!Guid.TryParse(id, out var guid)
+                    || !_libraryService.Snapshot.Nodes.TryGetValue(new ModNodeId(guid), out var node)) continue;
+                string directory;
+                try { directory = IndependentSkeletonWorkflowService.DirectoryOf(_libraryService, node); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { continue; }
+                if (!PrimarySkeletonService.IsCompanion(directory)) continue;
+                try
+                {
+                    if (!IndependentSkeletonWorkflowService.TryResolveModel(_libraryService, node, out var model))
+                        throw new InvalidDataException("找不到该动画配套的真实单骨架来源模型。");
+                    var activeNodeIds = _profileService.ActiveProfile?.Entries.Select(entry => entry.NodeId).ToHashSet();
+                    var result = await IndependentSkeletonWorkflowService.SynchronizeCompanionRuntimeAsync(
+                        _libraryService, node, model, activeNodeIds, null, token).ConfigureAwait(false);
+                    if (result.PhysicsAdded > 0)
+                        _notificationService.Show($"骨架物理配置已同步：{node.Metadata.Name}（R17/R15 新增 {result.PhysicsAdded} 条）");
+                    if (result.Delivery.Changed > 0)
+                        _notificationService.Show($"交付包已同步 avatar{(result.HasPhysicsRig ? "/物理" : string.Empty)}数据：{node.Metadata.Name}（{result.Delivery.Entries} 项）");
+                }
+                catch (OperationCanceledException) { break; }
+                catch (Exception error)
+                {
+                    _notificationService.Show($"骨架配套同步失败：{error.Message}", NotificationLevel.Warning, TimeSpan.FromSeconds(8));
+                }
+            }
+        }
+
         public async Task AddModsToSelectedProfileAsync(IReadOnlyList<string> modIds)
         {
             var eligible = modIds
@@ -2242,6 +2343,7 @@ namespace HD2ModManager.ViewModels
                 var added = await _profileService.AddModsToSelectedAsync(eligible, task.CancellationToken);
                 task.MarkCompleted();
                 _notificationService.Show($"已加入正在编辑的配置：{added} 个 Mod");
+                await SyncSkeletonPhysicsOnProfileAddAsync(eligible, task.CancellationToken).ConfigureAwait(false);
                 _selection.Clear();
             }
             catch (OperationCanceledException)
@@ -2410,7 +2512,7 @@ namespace HD2ModManager.ViewModels
                 WorkspacePageType.CrossArmorPlan => throw new InvalidOperationException("跨护甲计划必须通过专用路由创建。"),
                 WorkspacePageType.SectionalEditor => throw new InvalidOperationException("分件编辑页必须通过专用路由创建（它要拿当前详情页当数据源）。"),
                 WorkspacePageType.MaterialPackaging => throw new InvalidOperationException("材质打包必须通过 Mod 详情创建。"),
-                WorkspacePageType.PatchResourceRepackaging => new PatchResourceRepackagingPageViewModel(_libraryService, SelectedModId ?? string.Empty, _notificationService, _backgroundTasks),
+                WorkspacePageType.PatchResourceRepackaging => new PatchResourceRepackagingPageViewModel(_libraryService, SelectedModId ?? string.Empty, _notificationService, _backgroundTasks, _profileService),
                 WorkspacePageType.HelmetToArmorMergePlan => new HelmetToArmorMergePlanPageViewModel(_libraryService, SelectedModId ?? string.Empty, _notificationService, _backgroundTasks),
                 WorkspacePageType.ArmorRegistry => CreateArmorRegistryPage(),
                 _ => new HomePageViewModel(_profileService, _libraryService, _importQueue, _applyStatus, _backgroundTasks),
@@ -2479,7 +2581,7 @@ namespace HD2ModManager.ViewModels
 
         private ProfilePageViewModel CreateProfilePage()
         {
-            _profileWorkspacePage ??= new ProfilePageViewModel(_profileService, _libraryService, _derivedState, _selection, _bottomBar);
+            _profileWorkspacePage ??= new ProfilePageViewModel(_profileService, _libraryService, _derivedState, _selection, _bottomBar, _backgroundTasks);
             EnsureDeferredActiveProfileProjection();
             return _profileWorkspacePage;
         }

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using HD2ModAdaptation.PatchReconstruction;
 using HD2ModAdaptation.PatchReconstruction.UnitMesh;
+using HD2ModAdaptation.PatchReconstruction.UnitMesh.SingleSkeleton;
 
 namespace HD2SourceMigration.VpkConversion;
 
@@ -70,7 +71,16 @@ public static class PhysicsConsumerManifestBuilder
         var markerPath=Path.Combine(payload,"single-skeleton.json");var certPath=Path.Combine(payload,"single-hd2-bind.json");
         using var marker=JsonDocument.Parse(await File.ReadAllBytesAsync(markerPath,ct));using var cert=JsonDocument.Parse(await File.ReadAllBytesAsync(certPath,ct));
         var m=marker.RootElement;var c=cert.RootElement;
-        if(m.GetProperty("sourceRigRetained").GetBoolean()||m.GetProperty("attachmentLua").GetBoolean()||m.GetProperty("attachmentSwap").GetBoolean()||c.GetProperty("policy").GetString()!="hd2-source-sized-shared-bind-v1"||c.GetProperty("meshOnlyPostprocessing").GetBoolean())throw new InvalidDataException("Not a certified single HD2 model");
+        var policy=c.GetProperty("policy").GetString();
+        var expectedScaleMode=policy switch
+        {
+            PatchSkeletonBind.Policy => "source-sized-shared-bind",
+            PatchSkeletonBind.UniformRootScalePolicy => "uniform-root-scaled-grounded",
+            _ => null
+        };
+        if(m.GetProperty("sourceRigRetained").GetBoolean()||m.GetProperty("attachmentLua").GetBoolean()||m.GetProperty("attachmentSwap").GetBoolean()||expectedScaleMode is null||c.GetProperty("meshOnlyPostprocessing").GetBoolean())throw new InvalidDataException("Not a certified single HD2 model");
+        if(m.TryGetProperty("bindPolicy",out var markerPolicy)&&markerPolicy.GetString()!=policy)throw new InvalidDataException("Single HD2 manifest policy differs from its bind certificate");
+        if(m.TryGetProperty("scaleMode",out var markerScale)&&markerScale.GetString()!=expectedScaleMode)throw new InvalidDataException("Single HD2 manifest scale mode differs from its bind certificate");
         var effective=await File.ReadAllBytesAsync(Path.Combine(payload,"single-config.toml"),ct);var certBytes=await File.ReadAllBytesAsync(certPath,ct);
         if(Sha(certBytes)!=m.GetProperty("bindSha256").GetString()||Sha(effective)!=m.GetProperty("configSha256").GetString())throw new InvalidDataException("Stale bind/effective certificate");
         foreach(var file in m.GetProperty("modelFiles").EnumerateArray())

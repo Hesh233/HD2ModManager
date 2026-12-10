@@ -18,6 +18,7 @@ namespace HD2ModManager.ViewModels
         private readonly NotificationService _notifications;
         private readonly BackgroundTaskService _backgroundTasks;
         private readonly ModLibraryService _library;
+        private readonly ProfileService? _profiles;
         private string _outputDirectory = SettingsService.GetResolvedDefaultExportPath();
         private bool _isGenerating;
         private bool _autoImport = true;
@@ -48,13 +49,14 @@ namespace HD2ModManager.ViewModels
         public bool CanGenerate => !IsGenerating && _plan.CanGenerateCandidate && !string.IsNullOrWhiteSpace(OutputDirectory);
         public RelayCommand GenerateCommand { get; }
 
-        public CrossArmorCandidateOutputPageViewModel(CrossArmorTransferPlanWindowViewModel plan, NotificationService notifications, BackgroundTaskService backgroundTasks, ModLibraryService library)
+        public CrossArmorCandidateOutputPageViewModel(CrossArmorTransferPlanWindowViewModel plan, NotificationService notifications, BackgroundTaskService backgroundTasks, ModLibraryService library, ProfileService? profiles = null)
         {
             Title = "验证候选输出";
             _plan = plan;
             _notifications = notifications;
             _backgroundTasks = backgroundTasks;
             _library = library ?? throw new ArgumentNullException(nameof(library));
+            _profiles = profiles;
             GenerateCommand = new RelayCommand(async _ => await GenerateAsync(), _ => CanGenerate);
             _plan.PropertyChanged += (_, _) =>
             {
@@ -162,7 +164,7 @@ namespace HD2ModManager.ViewModels
                     State = "候选已生成，正在导入模组库…";
                     try
                     {
-                        var importer = new ImportService(_library, informationCenter: _library.InformationCenter);
+                        var importer = new ImportService(_library, informationCenter: _library.InformationCenter, profiles: _profiles);
                         var imported = await importer.ImportPathAsync(result.OutputDirectory, task.CancellationToken).ConfigureAwait(true);
                         LogService.Info($"替换护甲候选已导入模组库：条目={imported.Count}，来源={result.OutputDirectory}。");
                         State = $"{State} 已导入模组库 {imported.Count} 个条目（未启用、未部署）。";

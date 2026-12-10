@@ -869,6 +869,11 @@ public sealed class ApplyExecutor : IApplyExecutor
 
 	// True only when the target provably is the library file under another name: the same file id for a
 	// hard link, a link resolving to the source for a symbolic link. Equal bytes alone never count.
+	// Copy deployment is the exception: a copy has no link identity to compare, so the only way to
+	// know it is current is to compare the bytes. Skipping that check would leave the game running
+	// on a stale copy, and skipping the copy would rewrite hundreds of megabytes on every deploy.
+	// A target that is already a link to the source counts as deployed under any method — that is
+	// the good state, and it must not be replaced by a copy just because the method allows copying.
 	private static bool IsAlreadyDeployed(ApplyOperation operation, DeploymentMethod method)
 	{
 		if (string.IsNullOrWhiteSpace(operation.SourcePath)) return false;
@@ -876,20 +881,45 @@ public sealed class ApplyExecutor : IApplyExecutor
 		{
 			if (!File.Exists(operation.TargetPath) || !File.Exists(operation.SourcePath)) return false;
 			var isReparsePoint = (File.GetAttributes(operation.TargetPath) & FileAttributes.ReparsePoint) != 0;
+			if (isReparsePoint)
+			{
+				// 已经是链接：解析到源文件就说明它是"库文件换个名字"，无论本次用哪种方式部署。
+				var resolved = File.ResolveLinkTarget(operation.TargetPath, returnFinalTarget: true);
+				if (resolved is not null
+					&& string.Equals(Path.GetFullPath(resolved.FullName), Path.GetFullPath(operation.SourcePath), StringComparison.OrdinalIgnoreCase))
+					return true;
+			}
 			if (method == DeploymentMethod.HardLink)
 				return !isReparsePoint && FileIdentity.AreSameFile(operation.TargetPath, operation.SourcePath) == true;
 			if (method == DeploymentMethod.SymbolicLink)
-			{
-				if (!isReparsePoint) return false;
-				var resolved = File.ResolveLinkTarget(operation.TargetPath, returnFinalTarget: true);
-				return resolved is not null
-					&& string.Equals(Path.GetFullPath(resolved.FullName), Path.GetFullPath(operation.SourcePath), StringComparison.OrdinalIgnoreCase);
-			}
+				return false;
+			if (method == DeploymentMethod.Copy)
+				return HaveSameContent(operation.TargetPath, operation.SourcePath);
 			return false;
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 		{
 			return false;
+		}
+	}
+
+	// 流式比对两个文件的内容：基础动画 patch 有几百 MB，不能整份读进内存。
+	private static bool HaveSameContent(string leftPath, string rightPath)
+	{
+		var leftInfo = new FileInfo(leftPath);
+		var rightInfo = new FileInfo(rightPath);
+		if (leftInfo.Length != rightInfo.Length) return false;
+		using var left = new FileStream(leftPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+		using var right = new FileStream(rightPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+		var leftBuffer = new byte[1 << 16];
+		var rightBuffer = new byte[1 << 16];
+		while (true)
+		{
+			var leftRead = left.Read(leftBuffer, 0, leftBuffer.Length);
+			var rightRead = right.Read(rightBuffer, 0, rightBuffer.Length);
+			if (leftRead != rightRead) return false;
+			if (leftRead == 0) return true;
+			if (!leftBuffer.AsSpan(0, leftRead).SequenceEqual(rightBuffer.AsSpan(0, rightRead))) return false;
 		}
 	}
 
@@ -912,17 +942,56 @@ public sealed class ApplyExecutor : IApplyExecutor
 		catch (Exception exception) { return new ApplyOperationResult(operation, false, null, "CannotPrepareTarget", exception.Message); }
 		if (method == DeploymentMethod.HardLink)
 		{
-			return TryCreateHardLink(operation.TargetPath, operation.SourcePath!, out var error)
-				? new ApplyOperationResult(operation, true, DeploymentMethod.HardLink, null, null)
-				: new ApplyOperationResult(operation, false, null, "HardLinkFailed", error);
+			// 硬链接失败（典型是跨卷）时退回符号链接，再退回复制：三种方式里
+			// 复制总能成功，只是丢掉了"库改动自动透传"的好处。
+			if (TryCreateHardLink(operation.TargetPath, operation.SourcePath!, out var hardLinkError))
+				return new ApplyOperationResult(operation, true, DeploymentMethod.HardLink, null, null);
+			if (TryCreateSymbolicLink(operation.TargetPath, operation.SourcePath!, out var linkError))
+				return new ApplyOperationResult(operation, true, DeploymentMethod.SymbolicLink, null, null);
+			return TryCopyPatch(operation.TargetPath, operation.SourcePath!, out var copyError)
+				? new ApplyOperationResult(operation, true, DeploymentMethod.Copy, null, null)
+				: new ApplyOperationResult(operation, false, null, "HardLinkFailed", hardLinkError + "；符号链接失败：" + linkError + "；复制失败：" + copyError);
 		}
 		if (method == DeploymentMethod.SymbolicLink)
 		{
-			return TryCreateSymbolicLink(operation.TargetPath, operation.SourcePath!, out var error)
-				? new ApplyOperationResult(operation, true, DeploymentMethod.SymbolicLink, null, null)
-				: new ApplyOperationResult(operation, false, null, "SymbolicLinkFailed", error);
+			// 符号链接需要特权（Windows 的 SeCreateSymbolicLinkPrivilege）。当前进程
+			// 没有时不能就此失败——那样"上传成功但游戏里看不到"，正是要修的问题。
+			if (TryCreateSymbolicLink(operation.TargetPath, operation.SourcePath!, out var error))
+				return new ApplyOperationResult(operation, true, DeploymentMethod.SymbolicLink, null, null);
+			return TryCopyPatch(operation.TargetPath, operation.SourcePath!, out var copyError)
+				? new ApplyOperationResult(operation, true, DeploymentMethod.Copy, null, null)
+				: new ApplyOperationResult(operation, false, null, "SymbolicLinkFailed", error + "；复制也失败：" + copyError);
 		}
-		return new ApplyOperationResult(operation, false, null, "UnsupportedDeploymentMethod", "Only hard-link and symbolic-link deployment are supported.");
+		if (method == DeploymentMethod.Copy)
+		{
+			return TryCopyPatch(operation.TargetPath, operation.SourcePath!, out var error)
+				? new ApplyOperationResult(operation, true, DeploymentMethod.Copy, null, null)
+				: new ApplyOperationResult(operation, false, null, "CopyFailed", error);
+		}
+		return new ApplyOperationResult(operation, false, null, "UnsupportedDeploymentMethod", "Only hard-link, symbolic-link and copy deployment are supported.");
+	}
+
+	// 复制部署：跨卷且无符号链接特权时唯一可行的路径。源文件只读时先摘掉只读位，
+	// 否则 File.Copy 会直接抛 UnauthorizedAccessException。
+	private static bool TryCopyPatch(string targetPath, string sourcePath, out string? error)
+	{
+		try
+		{
+			var sourceAttributes = File.GetAttributes(sourcePath);
+			if ((sourceAttributes & FileAttributes.ReadOnly) != 0)
+			{
+				try { File.SetAttributes(sourcePath, sourceAttributes & ~FileAttributes.ReadOnly); }
+				catch (UnauthorizedAccessException) { /* 摘不掉就照原样复制，让下面的 Copy 报错 */ }
+			}
+			File.Copy(sourcePath, targetPath, overwrite: true);
+			error = null;
+			return true;
+		}
+		catch (Exception exception)
+		{
+			error = exception.Message;
+			return false;
+		}
 	}
 
 	private static async ValueTask<ApplyOperationResult> DeleteExternalFileAsync(

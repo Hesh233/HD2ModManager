@@ -13,11 +13,12 @@ public sealed class ModelScaleArgumentTests
     }
 
     [Fact]
-    public void SingleRouteIsExplicitAndCannotMixWithSourceRig()
+    public void SingleRouteIsExplicitAndDeprecatedDualOptionIsGone()
     {
         Assert.False(CliArgumentParser.Parse(["vpk2patch","test.vpk"]).Options.SingleHd2Skeleton);
         var o=CliArgumentParser.Parse(["vpk2patch","test.vpk","--single-hd2-skeleton"]).Options;
-        Assert.True(o.SingleHd2Skeleton);Assert.False(o.SourceSkeleton);
+        Assert.True(o.SingleHd2Skeleton);
+        // 双骨架 --source-skeleton 已删除：不能再被解析成有效选项。
         Assert.Throws<CliUserException>(()=>CliArgumentParser.Parse(
             ["vpk2patch","test.vpk","--single-hd2-skeleton","--source-skeleton"]));
     }

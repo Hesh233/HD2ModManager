@@ -204,6 +204,53 @@ public sealed class ModLibraryManagerTests
 	}
 
 	[Fact]
+	public async Task DeleteNodesWithResultAsync_SharedStoredPath_KeepsFilesForSurvivingNode()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "hd2coretests", Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(root);
+
+		try
+		{
+			var paths = new StoragePaths(root);
+			var store = new JsonModLibraryStore(paths);
+			var mgr = new ModLibraryManager(paths, store);
+			var removedId = ModNodeId.New();
+			var survivorId = ModNodeId.New();
+			var relativePath = Path.Combine("import1", "shared-mod");
+			var storedDirectory = Path.Combine(paths.ModsDirectory, relativePath);
+			Directory.CreateDirectory(storedDirectory);
+			var payloadPath = Path.Combine(storedDirectory, "9ba626afa44a3aa3.patch_0");
+			await File.WriteAllTextAsync(payloadPath, "shared content");
+			var metadata = new ModNodeMetadata("shared-mod", null, DateTimeOffset.UtcNow, null);
+			var removed = new ModNode(removedId, relativePath, metadata, [], []);
+			var survivor = new ModNode(survivorId, relativePath, metadata, [], []);
+			await store.SaveAsync(new LibrarySnapshot(2, DateTimeOffset.UtcNow,
+				new Dictionary<ModNodeId, ModNode> { [removedId] = removed, [survivorId] = survivor }, Array.Empty<Profile>()));
+
+			var result = await mgr.DeleteNodesWithResultAsync([removedId], deleteStoredFiles: true);
+
+			Assert.Equal([removedId], result.RemovedNodeIds);
+			Assert.Empty(result.FailedNodeIds);
+			var kept = Assert.Single(result.StorageResults);
+			Assert.Equal(ModStorageDeletionState.NotRequested, kept.State);
+			Assert.True(File.Exists(payloadPath));
+			var remaining = (await store.TryLoadAsync())!.Nodes;
+			Assert.False(remaining.ContainsKey(removedId));
+			Assert.True(remaining.ContainsKey(survivorId));
+
+			// The last remaining node at the path must still clean up the directory.
+			var finalResult = await mgr.DeleteNodesWithResultAsync([survivorId], deleteStoredFiles: true);
+			Assert.Equal([survivorId], finalResult.RemovedNodeIds);
+			Assert.Equal(ModStorageDeletionState.DeletedImmediately, Assert.Single(finalResult.StorageResults).State);
+			Assert.False(Directory.Exists(storedDirectory));
+		}
+		finally
+		{
+			try { Directory.Delete(root, recursive: true); } catch { }
+		}
+	}
+
+	[Fact]
 	public async Task DeleteNodesWithResultAsync_UnsafeStoredPath_PreservesSnapshotAndReportsFailure()
 	{
 		var root = Path.Combine(Path.GetTempPath(), "hd2coretests", Guid.NewGuid().ToString("N"));

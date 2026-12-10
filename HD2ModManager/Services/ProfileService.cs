@@ -33,7 +33,38 @@ namespace HD2ModManager.Services
         public event EventHandler? ActiveProfileDeactivationRequired;
         public event EventHandler? Changed;
 
+        /// <summary>
+        /// 等待一次活动配置部署真正跑完。管理器启动时把它接到部署协调器的 FlushAsync 上；
+        /// 没有接线时返回 null —— 调用方据此知道自己拿不到部署结果。
+        /// </summary>
+        public Func<CancellationToken, Task<ProfileDeploymentStatus?>>? DeploymentWaiter { get; set; }
+
         public void RequestActiveProfileDeployment() => ActiveProfileDeploymentRequired?.Invoke(this, EventArgs.Empty);
+
+        /// <summary>
+        /// 请求一次部署并等它跑完，返回最终状态。没接线时只请求不等待。
+        /// 上传动画这类"提交后必须让游戏目录真的变"的场景要用它：只发事件的话，
+        /// 部署失败（跨卷、权限不足）用户完全看不到，只会以为"上传成功但没生效"。
+        /// </summary>
+        public async Task<ProfileDeploymentStatus?> RequestActiveProfileDeploymentAsync(CancellationToken cancellationToken = default)
+        {
+            RequestActiveProfileDeployment();
+            var waiter = DeploymentWaiter;
+            if (waiter is null) return null;
+            try
+            {
+                return await waiter(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                LogService.Warn("等待活动配置部署失败：" + error.Message);
+                return null;
+            }
+        }
 
         public void Load()
         {
@@ -170,17 +201,22 @@ namespace HD2ModManager.Services
             return Task.Run(() => ActivateSelectedAsync()).GetAwaiter().GetResult();
         }
 
-        public async Task<bool> ActivateSelectedAsync(CancellationToken cancellationToken = default)
+        public Task<bool> ActivateSelectedAsync(CancellationToken cancellationToken = default)
+            => SelectedProfileId is ProfileId profileId
+                ? ActivateAsync(profileId, cancellationToken)
+                : Task.FromResult(false);
+
+        internal async Task<bool> ActivateAsync(ProfileId profileId, CancellationToken cancellationToken = default)
         {
             await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                if (SelectedProfileId is not ProfileId profileId) return false;
+                if (_snapshot.Profiles.All(profile => profile.Id != profileId)) return false;
                 _snapshot = await _manager.SetActiveProfileAsync(profileId, cancellationToken).ConfigureAwait(false);
-            Interlocked.Increment(ref _stateVersion);
-            ActiveProfileDeploymentRequired?.Invoke(this, EventArgs.Empty);
-            Changed?.Invoke(this, EventArgs.Empty);
-            return true;
+                Interlocked.Increment(ref _stateVersion);
+                ActiveProfileDeploymentRequired?.Invoke(this, EventArgs.Empty);
+                Changed?.Invoke(this, EventArgs.Empty);
+                return true;
             }
             finally { _writeGate.Release(); }
         }
@@ -458,6 +494,154 @@ namespace HD2ModManager.Services
                 NotifyIfActive(profileId);
                 Changed?.Invoke(this, EventArgs.Empty);
                 return true;
+            }
+            finally { _writeGate.Release(); }
+        }
+
+        /// <summary>Replace only this model's stale companion references; one compatible writer wins. No automatic deployment.</summary>
+        public async Task SynchronizeIndependentCompanionAsync(string modelGuid, string companionGuid,
+            IReadOnlyList<string> staleCompanionGuids, bool addToSelectedIfModelEnabled = false, CancellationToken cancellationToken = default)
+        {
+            if (!TryParseNodeId(modelGuid, out var modelId) || !TryParseNodeId(companionGuid, out var companionId))
+                throw new ArgumentException("独立骨架来源/配套节点 ID 无效。");
+            var stale = staleCompanionGuids.Select(value => TryParseNodeId(value, out var id) ? (ModNodeId?)id : null)
+                .Where(id => id.HasValue && id.Value != companionId).Select(id => id!.Value).ToHashSet();
+            await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var changed = false;
+                foreach (var profileId in _snapshot.Profiles.Select(profile => profile.Id).ToArray())
+                {
+                    var profile = _snapshot.Profiles.First(profile => profile.Id == profileId);
+                    var ordered = GetSortedEntries(profile);
+                    var linked = ordered.Any(entry => entry.NodeId == companionId || stale.Contains(entry.NodeId));
+                    var requested = addToSelectedIfModelEnabled && SelectedProfileId == profileId && ordered.Any(entry => entry.NodeId == modelId);
+                    if (!linked && !requested) continue;
+                    var companionAlreadyPresent = ordered.Any(entry => entry.NodeId == companionId);
+                    var entries = new List<ProfileEntry>();
+                    var companionKept = false;
+                    foreach (var entry in ordered)
+                    {
+                        if (stale.Contains(entry.NodeId))
+                        {
+                            // Replace the first stale slot only when the current companion is absent.
+                            // If both exist, remove stale references without moving the current entry.
+                            if (!companionAlreadyPresent && !companionKept)
+                            {
+                                entries.Add(entry with { NodeId = companionId });
+                                companionKept = true;
+                            }
+                            continue;
+                        }
+                        if (entry.NodeId == companionId) companionKept = true;
+                        entries.Add(entry);
+                    }
+                    if (!companionKept && requested)
+                    {
+                        entries.Add(new ProfileEntry(companionId, entries.Count));
+                        companionKept = true;
+                    }
+                    if (ordered.Select(entry => entry.NodeId).SequenceEqual(entries.Select(entry => entry.NodeId))) continue;
+                    entries = entries.Select((entry, index) => entry with { LoadOrder = index }).ToList();
+                    if (ordered.Select(entry => entry.NodeId).SequenceEqual(entries.Select(entry => entry.NodeId))) continue;
+                    _snapshot = await _manager.UpsertProfileAsync(profile with { Entries = entries, ModifiedUtc = DateTimeOffset.UtcNow,
+                        Revision = checked(profile.Revision + 1) }, cancellationToken).ConfigureAwait(false);
+                    changed = true;
+                }
+                if (changed)
+                {
+                    Interlocked.Increment(ref _stateVersion); RebuildIndex();
+                    Changed?.Invoke(this, EventArgs.Empty);
+                    // Keep deployment pending until the user applies. Files/profile must finish as one update first.
+                }
+            }
+            finally { _writeGate.Release(); }
+        }
+
+        /// <summary>
+        /// 把一个成员放到另一个成员**之后**，并重排 LoadOrder。
+        /// <para>
+        /// 为什么要"紧跟在后面"：部署时同一 archive 里的 patch 序号是按配置页顺序连续分配的
+        /// （见 <c>ApplyPlanner</c>），排在后面的成员拿到更大的序号、也就是更晚生效。
+        /// 「单骨架动画附加」必须排在基础配套之后，它覆盖的才是基础那批动画。
+        /// </para>
+        /// <para>
+        /// 锚点不在某个配置页里，就不在那个配置页放它；同时那里已有的同一个成员会被摘掉——
+        /// 附加条目离开它的基础配套就没有意义，留着只会覆盖一套不存在的动画。
+        /// </para>
+        /// </summary>
+        public async Task<bool> PlaceEntryAfterAsync(string anchorNodeGuid, string nodeGuid,
+            CancellationToken cancellationToken = default)
+        {
+            if (!TryParseNodeId(anchorNodeGuid, out var anchorId) || !TryParseNodeId(nodeGuid, out var nodeId))
+                throw new ArgumentException("附加条目的节点 ID 无效。");
+            await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                // 事务要基于最新的持久快照：配置页服务与库服务各自持有内存快照，
+                // 直接用内存里的那份会把别人刚提交的配置页改动覆盖掉。
+                var snapshot = await _manager.LoadOrCreateAsync(cancellationToken).ConfigureAwait(false);
+                var changed = false;
+                foreach (var profile in snapshot.Profiles)
+                {
+                    var ordered = profile.Entries.OrderBy(entry => entry.LoadOrder).ThenBy(entry => entry.AddedUtc).ToList();
+                    var entries = ordered.Where(entry => entry.NodeId != nodeId).ToList();
+                    var anchorIndex = entries.FindIndex(entry => entry.NodeId == anchorId);
+                    if (anchorIndex >= 0)
+                        entries.Insert(anchorIndex + 1, new ProfileEntry(nodeId, anchorIndex + 1));
+                    var renumbered = entries.Select((entry, index) => entry with { LoadOrder = index }).ToList();
+                    if (renumbered.Select(entry => entry.NodeId).SequenceEqual(ordered.Select(entry => entry.NodeId)))
+                        continue;
+                    _snapshot = await _manager.UpsertProfileAsync(profile with
+                    {
+                        Entries = renumbered,
+                        ModifiedUtc = DateTimeOffset.UtcNow,
+                        Revision = checked(profile.Revision + 1),
+                    }, cancellationToken).ConfigureAwait(false);
+                    changed = true;
+                }
+                if (changed)
+                {
+                    Interlocked.Increment(ref _stateVersion);
+                    RebuildIndex();
+                    Changed?.Invoke(this, EventArgs.Empty);
+                }
+                return changed;
+            }
+            finally { _writeGate.Release(); }
+        }
+
+        /// <summary>把一个成员从**所有**配置页里摘掉（写回动画文件时撤销高位覆盖条目）。</summary>
+        public async Task<bool> RemoveEntryFromAllProfilesAsync(string nodeGuid,
+            CancellationToken cancellationToken = default)
+        {
+            if (!TryParseNodeId(nodeGuid, out var nodeId)) throw new ArgumentException("节点 ID 无效。");
+            await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var snapshot = await _manager.LoadOrCreateAsync(cancellationToken).ConfigureAwait(false);
+                var changed = false;
+                foreach (var profile in snapshot.Profiles)
+                {
+                    var ordered = profile.Entries.OrderBy(entry => entry.LoadOrder).ThenBy(entry => entry.AddedUtc).ToList();
+                    if (!ordered.Any(entry => entry.NodeId == nodeId)) continue;
+                    var renumbered = ordered.Where(entry => entry.NodeId != nodeId)
+                        .Select((entry, index) => entry with { LoadOrder = index }).ToList();
+                    _snapshot = await _manager.UpsertProfileAsync(profile with
+                    {
+                        Entries = renumbered,
+                        ModifiedUtc = DateTimeOffset.UtcNow,
+                        Revision = checked(profile.Revision + 1),
+                    }, cancellationToken).ConfigureAwait(false);
+                    changed = true;
+                }
+                if (changed)
+                {
+                    Interlocked.Increment(ref _stateVersion);
+                    RebuildIndex();
+                    Changed?.Invoke(this, EventArgs.Empty);
+                }
+                return changed;
             }
             finally { _writeGate.Release(); }
         }

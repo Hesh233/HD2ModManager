@@ -19,17 +19,11 @@ public static class LuaAddonCatalog
 	/// <summary>护甲外观映射。</summary>
 	public const string WardrobeAddonId = "mods/" + Author + "/wardrobe";
 
-	/// <summary>骨骼挂点动态修正（2026-11-05 从物理包拆出的独立功能）。</summary>
-	public const string AttachmentFixAddonId = "mods/" + Author + "/attachment_fix";
-
 	/// <summary>物理外置包的 mod GUID（固定，重复导出不会被当成新 mod）。</summary>
 	public const string PhysicsModGuid = "7c1e2b90-5f3a-4d68-9a11-2b7c4e5f6a01";
 
 	/// <summary>映射外置包的 mod GUID。</summary>
 	public const string WardrobeModGuid = "3f9d5a12-8c47-4b93-a6e0-1d2f3a4b5c02";
-
-	/// <summary>挂点修正外置包的 mod GUID。</summary>
-	public const string AttachmentFixModGuid = "a6b2e841-93c7-4f05-b1d8-6e42c9a7d503";
 
 	/// <summary>物理功能的外置包描述。</summary>
 	public static LuaAddonPackageExport.Feature Physics() => new(
@@ -39,22 +33,6 @@ public static class LuaAddonCatalog
 		ModGuid: PhysicsModGuid,
 		LuaFileName: "hd2physbone.lua",
 		Source: PhysBoneLuaSource.ComposeStandalonePackage(PhysicsAddonId));
-
-	/// <summary>Independent B23 attachment package, calibrated for one model and paired with its rig.</summary>
-	public static LuaAddonPackageExport.Feature AttachmentFix(string profileSource) => new(
-		Key: "attachment-fix",
-		Title: "[骨骼挂点修正] 挂点动态修正运行时",
-		AddonId: AttachmentFixAddonId,
-		ModGuid: AttachmentFixModGuid,
-		LuaFileName: "hd2attachmentfix.lua",
-		Source: PhysBoneLuaSource.ComposeAttachmentFixPackage(AttachmentFixAddonId, profileSource),
-		Notes: new[]
-		{
-			"· 与物理包相互独立；需要 Chef Shared Loader。",
-			"· 同时启用本模型的 Avatar/Bones 配套补丁和骨架动画。",
-			"· 修正左右手与非头部挂点；头部子节点保留原生行为。",
-			"· GP-20 持续双手，其他副武器仅瞄准路径双手；实机待验证。",
-		});
 
 	/// <summary>
 	/// 映射功能的外置包描述。

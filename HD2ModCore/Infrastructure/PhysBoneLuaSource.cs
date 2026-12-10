@@ -17,9 +17,6 @@ public static class PhysBoneLuaSource
 	/// <summary>生产入口（发现 / 调度 / 挂卸钩子）。</summary>
 	public const string RuntimeSuffix = "PhysBone.physbone_runtime.lua";
 
-	/// <summary>骨骼挂点动态修正运行时（独立功能，与物理运行时互不依赖）。</summary>
-	public const string AttachmentFixSuffix = "PhysBone.attachment_fix_runtime.lua";
-
 	public static string LoadCompat() => Read(CompatSuffix);
 
 	public static string LoadRuntime() => Read(RuntimeSuffix);
@@ -27,8 +24,6 @@ public static class PhysBoneLuaSource
 	public static string LoadDirectCompat() => Read("PhysBone.Direct.physbone_compat.lua");
 	public static string LoadDirectRuntime() => Read("PhysBone.Direct.physbone_runtime.lua");
 	public static string LoadPhysicsRoutes() => Read("PhysBone.physbone_routes.lua");
-
-	public static string LoadAttachmentFix() => Read(AttachmentFixSuffix);
 
 	/// <summary>
 	/// 合成**单文件**外置包：把 compat 内联进 runtime，并在末尾自动 install。
@@ -44,6 +39,10 @@ public static class PhysBoneLuaSource
 	/// </param>
 	public static string ComposeStandalonePackage(string? addonId = null, string mode = "external")
 	{
+        // Full R13 candidate uses the manager's sole native boot callback owner.
+        // Keep external exports byte-identical; this does not load a second physics writer.
+        if (mode == "boot")
+            return Read("PhysBone.Experimental.r13_exclusive_boot.lua");
 		var compat = LoadCompat();
 		var runtime = LoadRuntime();
 		var directCompat = LoadDirectCompat();
@@ -120,31 +119,6 @@ public static class PhysBoneLuaSource
 		return builder.ToString();
 	}
 
-	/// <summary>Compose the shared B23 runtime with a profile compiled from the selected model.</summary>
-	public static string ComposeAttachmentFixPackage(string? addonId = null, string? profileSource = null)
-	{
-		if (string.IsNullOrWhiteSpace(profileSource))
-			throw new InvalidOperationException("挂点修正需要该模型生成的 attachment-profile.lua；请重新生成原骨架工程。");
-		var old = Read("PhysBone.native_attachments.lua");
-		var mathStart = old.IndexOf("local M={VERSION='0.12.1'}", StringComparison.Ordinal);
-		var mathEnd = old.IndexOf("-- Source mstudioquatinterpbone_t:", mathStart, StringComparison.Ordinal);
-		var compat = LoadCompat();
-		var quaternionStart = compat.IndexOf("local function stored9_quaternion(r)", StringComparison.Ordinal);
-		var quaternionEnd = compat.IndexOf("local function quaternion_axis_angle(", quaternionStart, StringComparison.Ordinal);
-		var math = old[mathStart..mathEnd] + compat[quaternionStart..quaternionEnd]
-			+ "\nM.quaternion=function(r)return {stored9_quaternion(r)}end\nM.rotate=rot\nreturn M\n";
-		var source = Read("PhysBone.native_grip_transfer_test_entry.lua")
-			.Replace("-- INSERT LEGACY ARM MATH", math, StringComparison.Ordinal)
-			.Replace("-- INSERT TRANSFER MODULE", Read("PhysBone.native_grip_transfer_test.lua"), StringComparison.Ordinal)
-			.Replace("-- INSERT FIRST PERSON GUARD", Read("PhysBone.native_first_person_guard.lua"), StringComparison.Ordinal)
-			.Replace("-- INSERT ATTACHMENT ADAPTER", LoadAttachmentFix(), StringComparison.Ordinal)
-			.Replace("-- INSERT TRANSFER PROFILE", profileSource, StringComparison.Ordinal);
-        source = source.Replace("\r\n", "\n", StringComparison.Ordinal);
-        return string.IsNullOrWhiteSpace(addonId) ? source : source.Replace(
-			"-- HD2-Addon: mods/hd2modmanager/attachment_fix", "-- HD2-Addon: " + addonId, StringComparison.Ordinal);
-	}
-
-
 	private static string Read(string suffix)
 	{
 		var assembly = typeof(PhysBoneLuaSource).Assembly;
@@ -156,44 +130,4 @@ public static class PhysBoneLuaSource
 		using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
 		return reader.ReadToEnd();
 	}
-    /// <summary>Production B3: one runtime, one model-calibrated FP domain, independent marker options.</summary>
-    public static string ComposeB3AttachmentFixPackage(string profileSource)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(profileSource);
-        var legacy = Read("PhysBone.native_attachments.lua");
-        var compat = LoadCompat();
-        static string Block(string text, string begin, string finish)
-        {
-            var start = text.IndexOf(begin, StringComparison.Ordinal);
-            var end = start < 0 ? -1 : text.IndexOf(finish, start, StringComparison.Ordinal);
-            if (start < 0 || end <= start) throw new InvalidDataException("B3 quaternion/arm math resource contract changed.");
-            return text[start..end];
-        }
-        static string ProductionModule(string file, string? expectedVersion = null)
-        {
-            var text = Read("PhysBone.Production." + file).Replace("\r\n", "\n", StringComparison.Ordinal);
-            if (expectedVersion is not null && !System.Text.RegularExpressions.Regex.IsMatch(text,
-                @"\bVERSION\s*=\s*['""]" + System.Text.RegularExpressions.Regex.Escape(expectedVersion) + @"['""]"))
-                throw new InvalidDataException("B3 production module version mismatch: " + file);
-            return text;
-        }
-        var math = Block(legacy, "local M={VERSION='0.12.1'}", "-- Source mstudioquatinterpbone_t:")
-            + Block(compat, "local function stored9_quaternion(r)", "local function quaternion_axis_angle(")
-            + "\nM.quaternion=function(r)return {stored9_quaternion(r)}end\nM.rotate=rot\nreturn M\n";
-        var source = ProductionModule("native_grip_entry.lua")
-            .Replace("-- INSERT LEGACY ARM MATH", math, StringComparison.Ordinal)
-            .Replace("-- INSERT TRANSFER MODULE", ProductionModule("native_grip_transfer.lua", NativeRuntimeCompanionPackageExport.RuntimeVersion), StringComparison.Ordinal)
-            .Replace("-- INSERT FIRST PERSON GUARD", ProductionModule("native_first_person_guard.lua", "1.0.0"), StringComparison.Ordinal)
-            .Replace("-- INSERT ATTACHMENT ADAPTER", ProductionModule("attachment_fix_runtime.lua", NativeRuntimeCompanionPackageExport.RuntimeVersion), StringComparison.Ordinal)
-            .Replace("-- INSERT FIRST PERSON SOURCE MODULE", ProductionModule("first_person_source.lua", NativeRuntimeCompanionPackageExport.FirstPersonSourceVersion), StringComparison.Ordinal)
-            .Replace("-- INSERT OPTION SWITCH MODULE", ProductionModule("attachment_option_switches.lua"), StringComparison.Ordinal)
-            .Replace("-- INSERT HIDDEN FIRST PERSON MODULE", ProductionModule("fp_arm_hidden_mode.lua", "1.0.0"), StringComparison.Ordinal)
-            .Replace("-- INSERT TRANSFER PROFILE", profileSource, StringComparison.Ordinal)
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-        if (source.Contains("-- INSERT ", StringComparison.Ordinal)
-            || !source.Contains("local testRun=false", StringComparison.Ordinal)
-            || !source.Contains("assert(profile.testRepairs==nil", StringComparison.Ordinal))
-            throw new InvalidDataException("Incomplete or non-production B3 runtime template.");
-        return source;
-    }
 }

@@ -22,6 +22,9 @@ namespace HD2ModManager.Services
         private readonly Action<string, double?>? _onProgress;
         private readonly StoragePaths _paths;
         private readonly HD2ModCore.Application.IModInformationCenter _informationCenter;
+        private readonly ProfileService? _profiles;
+        private readonly AsyncLocal<int> _importDepth = new();
+        private readonly AsyncLocal<HashSet<ModNodeId>?> _batchAffected = new();
 
         // The most recent import's complete content-impact set (new and overwritten nodes).
         // Batch orchestration uses this to schedule derived data once after all file commits.
@@ -38,7 +41,7 @@ namespace HD2ModManager.Services
 
         public VpkImportReport? LastVpkImportReport { get; private set; }
 
-        public ImportService(ModLibraryService library, Action<string>? onInfo = null, Action<string>? onError = null, IModInformationCenter? informationCenter = null, Action<string, double?>? onProgress = null)
+        public ImportService(ModLibraryService library, Action<string>? onInfo = null, Action<string>? onError = null, IModInformationCenter? informationCenter = null, Action<string, double?>? onProgress = null, ProfileService? profiles = null)
         {
             _library = library;
             _onInfo = onInfo;
@@ -46,6 +49,7 @@ namespace HD2ModManager.Services
             _onProgress = onProgress;
             _paths = SettingsService.CreateStoragePaths();
             _informationCenter = informationCenter ?? throw new ArgumentNullException(nameof(informationCenter), "ImportService requires the shared IModInformationCenter.");
+            _profiles = profiles;
         }
 
         public Task EnqueueImportsAsync(IEnumerable<string> paths, CancellationToken ct = default)
@@ -62,12 +66,63 @@ namespace HD2ModManager.Services
             }
         }
 
-        public async Task<List<string>> ImportPathAsync(
+        public Task<List<string>> ImportPathAsync(
             string path,
             CancellationToken ct,
             bool notifyLibraryChanged = true,
             bool refreshDerivedData = true,
             bool allowVpkConversion = true)
+            => ImportTrackedPathAsync(path, ct, notifyLibraryChanged, refreshDerivedData, allowVpkConversion, pending: null);
+
+        private async Task<List<string>> ImportTrackedPathAsync(string path, CancellationToken ct, bool notifyLibraryChanged,
+            bool refreshDerivedData, bool allowVpkConversion, PendingLibraryImport? pending)
+        {
+            var parentDepth = _importDepth.Value;
+            HashSet<ModNodeId>? batchAffected = parentDepth == 0
+                ? new HashSet<ModNodeId>()
+                : null;
+            if (batchAffected is not null) _batchAffected.Value = batchAffected;
+            _importDepth.Value = parentDepth + 1;
+            List<string> imported;
+            try
+            {
+                imported = await ImportPathCoreAsync(path, ct, notifyLibraryChanged, refreshDerivedData, allowVpkConversion, pending)
+                    .ConfigureAwait(false);
+                if (_batchAffected.Value is { } sharedBatch)
+                    foreach (var nodeId in LastAffectedNodeIds) sharedBatch.Add(nodeId);
+            }
+            finally
+            {
+                if (parentDepth == 0 && batchAffected is not null)
+                {
+                    LastAffectedNodeIds = batchAffected.ToArray();
+                    if (ReferenceEquals(_batchAffected.Value, batchAffected)) _batchAffected.Value = null;
+                }
+                _importDepth.Value = parentDepth;
+            }
+
+            // Non-Shell callers opt in with ProfileService. Recursive package imports
+            // share the outer AsyncLocal scope, so a model/animation pair synchronizes
+            // once after the whole batch instead of half-way through its own commit.
+            if (parentDepth == 0 && _profiles is not null)
+            {
+                var affected = (batchAffected?.Select(id => id.Value.ToString("N")) ?? Enumerable.Empty<string>())
+                    .Concat(imported)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                await IndependentSkeletonWorkflowService.SynchronizeImportedAsync(_library, _profiles, affected, ct)
+                    .ConfigureAwait(false);
+            }
+            return imported;
+        }
+
+        private async Task<List<string>> ImportPathCoreAsync(
+            string path,
+            CancellationToken ct,
+            bool notifyLibraryChanged,
+            bool refreshDerivedData,
+            bool allowVpkConversion,
+            PendingLibraryImport? pending)
         {
             // VPK 来源走自己的路：一个 VPK = 一个 Mod 文件夹，文件夹里的 vpk2patch/ 放实际生效的 patch。
             // 判定失败（不是 VPK 来源）就原样往下走，行为与以前完全一致。
@@ -79,6 +134,19 @@ namespace HD2ModManager.Services
                 var vpkSource = await TryPrepareVpkSourceAsync(path, ct).ConfigureAwait(false);
                 if (vpkSource is not null)
                     return await ImportVpkSourceAsync(vpkSource, ct, notifyLibraryChanged, refreshDerivedData).ConfigureAwait(false);
+
+                // 同一防递归门保护 VPK 与 ZIP/Patch 产物；新开关独立于 VPK 的 Ask 设置。
+                // Unit 的身份来自 TOC 资源键（Blender Z_ObjectID），不是 Payload 里可能过时的名字/字符串。
+                var patchConversionEnabled=SettingsService.GetEnablePatchSkeletonConversion();
+                var patchAuthority=patchConversionEnabled && File.Exists(path)
+                    && Path.GetExtension(path).Equals(".zip",StringComparison.OrdinalIgnoreCase)
+                    ? await TryReadPatchAuthorityAsync(ct).ConfigureAwait(false)
+                    : null;
+                using var patchSource = await PatchSkeletonZipSource.TryPrepareAsync(path,
+                    patchConversionEnabled, ct,
+                    stage => _onProgress?.Invoke(stage, null), patchAuthority).ConfigureAwait(false);
+                if (patchSource is not null)
+                    return await ImportPatchSkeletonSourceAsync(patchSource, ct, notifyLibraryChanged, refreshDerivedData, patchAuthority).ConfigureAwait(false);
             }
 
             try
@@ -91,7 +159,8 @@ namespace HD2ModManager.Services
 					"Import.Path",
 					thresholdMilliseconds: 100,
 					details: () => $"source={Path.GetFileName(path)}; notify={notifyLibraryChanged}; refreshDerived={refreshDerivedData}");
-				var importer = CoreServices.CreateModLibraryImporter(_paths, _informationCenter, _library.InformationReader);
+                using var standalone = pending is null ? PendingLibraryImport.Begin(_paths) : null;
+				var importer = CoreServices.CreateModLibraryImporter(_paths, _informationCenter, _library.InformationReader, pending ?? standalone);
                 var before = _library.Snapshot.Nodes.ToDictionary(pair => pair.Key, pair => pair.Value);
                 ImportResult result;
                 using (UiPerformanceDiagnostics.Measure(
@@ -155,6 +224,7 @@ namespace HD2ModManager.Services
 						await _library.InvalidateContentNodeAsync(nodeId, ct).ConfigureAwait(false);
 					}
 				}
+                standalone?.Complete();
                 if (refreshDerivedData)
                 {
 					using var derivedPerf = UiPerformanceDiagnostics.Measure(
@@ -256,230 +326,282 @@ namespace HD2ModManager.Services
                     return new List<string>();
                 }
 
-                // 每个 VPK 一个文件夹，逐个走常规导入。派生数据在整批之后再算一次，
-                // 否则每个 VPK 都要重算一遍全库内容事实。
-                var guids = new List<string>();
-                var existingBatchIds = _library.Snapshot.Nodes.Keys.Select(id => id.Value).ToHashSet();
-                // guid → 它属于哪个主体组、是主体还是材质包（挂选项关系时要用）。
-                var groupOf = new Dictionary<string, VpkProducedPackage>(StringComparer.OrdinalIgnoreCase);
-                var affected = new List<ModNodeId>();
-                var conflicts = false;
-                foreach (var package in produced)
-                {
-                    ct.ThrowIfCancellationRequested();
-
-                    // **同一来源再来一次 = 更新那个 Mod。** 不新建节点、不换名字、不动顺序与启停，
-                    // 素体 key 与 unit id 由 `--reuse-model` 逐位沿用（见 VpkImportService）。
-                    if (package.IsUpdate && package.UpdateTargetDirectory is { } updateTarget)
-                    {
-                        var updated = await SwapIntoExistingModAsync(package, updateTarget, ct).ConfigureAwait(false);
-                        if (updated is { } updatedGuid)
-                        {
-                            guids.Add(updatedGuid);
-                            groupOf[updatedGuid] = package;
-                            if (_library.Get(updatedGuid) is { } node) affected.Add(new ModNodeId(Guid.Parse(node.Guid)));
-                            continue;
-                        }
-
-                        // 换不进去就退回"新建一个"：产物是好的，用户至少能用上。
-                        _onInfo?.Invoke($"{package.UpdateTargetName}：没能更新原有 Mod（原因见上一条），改为新建一个。");
-                    }
-
-                    var imported = await ImportPathAsync(
-                        package.Directory,
-                        ct,
-                        notifyLibraryChanged: false,
-                        refreshDerivedData: false,
-                        // 这是转换产出，不是待转换的来源：见 ImportPathAsync 里的说明。
-                        allowVpkConversion: false).ConfigureAwait(false);
-                    guids.AddRange(imported);
-                    foreach (var guid in imported) groupOf[guid] = package;
-                    affected.AddRange(LastAffectedNodeIds);
-                    conflicts |= LastImportHasOptionPathConflicts;
-
-                    // **不自动换甲。** 转换产物是"新 Unit id 的自定义素体"，它本来就该以
-                    // 自定义素体模式存在：用户在护甲映射页把它挂到某件护甲上（或者到详情页
-                    // 主动选一个目标）才算"要用它替换谁"。
-                    //
-                    // 以前这里会立刻换到 CLI 的缺省目标（RE-2310），后果是：用户装完一个 VPK
-                    // 模组，发现自己的荣誉卫队被顶掉了，而他从没做过这个决定；想换回自定义素体
-                    // 又会在换甲链路里撞上"把 Unit 搬到它自己身上"。默认不动，是更安全的语义。
-                    foreach (var guid in imported)
-                        LogVpkCustomModelImported(guid);
-                }
-
-                // 「原比例」路线的后半程：模型已入库，只应用打包前已确认的护甲目标，
-                // 再按意愿全量构建骨架动画并作为 [原比例混合动画] Mod 入库。
-                // 动画失败/取消 → 整批回滚本批导入的 Mod（用户定的策略：不留半套原比例产物）。
-                var nativePackages = produced
-                    .Where(package => package.NativeModelDirectory is not null)
-                    .ToArray();
-                if (nativePackages.Length != 0)
-                {
-                    try
-                    {
-                        foreach (var package in nativePackages)
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            // ⚠️ **不能拿库目录去比暂存目录。** `NativeModelDirectory` 是暂存
-                            // （`StagingRoot/pkg/...`），入库后节点在 `ModsDirectory` 下、名字还可能
-                            // 被去重改过（`CreateUniqueDirectoryName`）。旧实现直接比全路径，
-                            // 于是永远不相等 ⇒ 换甲询问与骨架动画**整段被静默跳过**，用户看到的
-                            // 就是"选了要生成动画，但没有任何进度"。
-                            //
-                            // 现在按"这一批里属于这个产物的 GUID"找，再用 `sections.json`
-                            // 挑出真正的模型主体（同目录也可能有材质节点）。
-                            var modelGuid = FindNativeModelGuid(guids, groupOf, package);
-                            var modDirectory = modelGuid is null ? null : TryGetModDirectory(modelGuid);
-                            if (modDirectory is null) continue;   // 这个主体转换失败，没入库，跳过
-
-                            if (package.TargetArmor is { } targetArmor)
-                                await ApplyTargetArmorAsync(modelGuid!, modDirectory, targetArmor, ct).ConfigureAwait(false);
-
-                            var modelBaseName = Path.GetFileName(modDirectory);
-                            if (package.WantsNativeAnimation)
-                            {
-                            var animationKind = package.SingleHd2Skeleton ? "单骨架" : "原比例混合";
-                            _onProgress?.Invoke($"正在为 {Path.GetFileName(modDirectory)} 生成{animationKind}动画", null);
-                            // Both routes feed the same progress bar. Unknown-size phases are
-                            // indeterminate; animation records carry the actual completed/total.
-                            Action<string, int, int, string> animationProgress = (phase, done, total, text) =>
-                                _onProgress?.Invoke(text, total == 0 ? null : (double)done / total);
-                            var animationBuildRoot = Path.Combine(Path.GetTempPath(), "hd2animations-" + Guid.NewGuid().ToString("N")[..8]);
-                            var animationRuntime = await (package.SingleHd2Skeleton
-                                ? VpkAnimationBuildService.BuildSingleAsync(
-                                    modDirectory, Path.Combine(animationBuildRoot, "build"),
-                                    animationProgress, ct, threads: package.AnimationThreads)
-                                : VpkAnimationBuildService.BuildAsync(
-                                modDirectory,
-                                Path.Combine(animationBuildRoot, "build"),
-                                animationProgress,
-                                ct, threads: package.AnimationThreads)).ConfigureAwait(false);
-                            var animationName = package.SingleHd2Skeleton
-                                ? VpkImportService.SingleAnimationPrefix + "(" + (modelBaseName.StartsWith(VpkImportService.SingleModelPrefix, StringComparison.Ordinal)
-                                    ? modelBaseName[VpkImportService.SingleModelPrefix.Length..] : modelBaseName) + ")"
-                                : VpkImportService.NativeAnimationName(modelBaseName);
-                            var animationPackageDirectory = Path.Combine(Path.GetDirectoryName(animationRuntime)!, animationName);
-                            Directory.CreateDirectory(animationPackageDirectory);
-                            foreach (var file in Directory.EnumerateFiles(animationRuntime))
-                                File.Copy(file, Path.Combine(animationPackageDirectory, Path.GetFileName(file)), overwrite: true);
-                            if (!package.SingleHd2Skeleton) VpkAnimationBuildService.WriteAnimationIdentity(animationPackageDirectory, modelBaseName);
-                            var animationGuids = await ImportPathAsync(
-                                animationPackageDirectory,
-                                ct,
-                                notifyLibraryChanged: false,
-                                refreshDerivedData: false,
-                                allowVpkConversion: false).ConfigureAwait(false);
-                            guids.AddRange(animationGuids);
-                            affected.AddRange(LastAffectedNodeIds);
-                            conflicts |= LastImportHasOptionPathConflicts;
-                            VpkImportService.DeleteQuietly(animationBuildRoot);
-                            LogService.Info($"骨架动画「{animationName}」已作为独立 Mod 导入，与 {modelBaseName} 成套启用/停用。");
-                            }
-
-                            // Only dual Source/HD2 models need the model-specific attachment Lua companion.
-                            if (!package.SingleHd2Skeleton)
-                            {
-                                // 双骨架路线：同时产出
-                                // 基础运行时/开关面板分别入库（与 [原比例混合动画]
-                                // 同一套命名/回滚语义）。它对应的是原骨架模型本身，不依赖是否
-                                // 生成骨架动画。配套最后导入，不能让动画 Avatar/Bones 覆盖多骨骼运行时骨架。
-                                _onProgress?.Invoke($"正在为 {modelBaseName} 生成 B3 基础运行时与开关面板", null);
-                                // Generate into a durable export location. The compiler publishes both ZIPs
-                                // together; a subsequent library rollback must not remove the deliverables.
-                                var companionExport = Path.Combine(SettingsService.GetResolvedDefaultExportPath(), "RuntimeCompanions",
-                                    DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8]);
-                                var companions = await VpkAnimationBuildService.BuildAttachmentFixAsync(
-                                    modDirectory, companionExport, ct, modelLabel: modelBaseName).ConfigureAwait(false);
-                                var beforeCompanions = _library.Snapshot.Nodes.Keys.ToHashSet();
-                                var companionPackageGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                                foreach (var directory in new[] { NativeRuntimeCompanionPackageExport.BaseDirectoryName,
-                                    NativeRuntimeCompanionPackageExport.PanelDirectoryName })
-                                {
-                                    using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(companions.Directory, directory, "manifest.json")));
-                                    companionPackageGuids.Add(manifest.RootElement.GetProperty("Guid").GetString()
-                                        ?? throw new InvalidDataException("配套包缺少模型身份。"));
-                                }
-                                try
-                                {
-                                    foreach (var zip in new[] { companions.BaseZip, companions.PanelZip })
-                                    {
-                                        ct.ThrowIfCancellationRequested();
-                                        // Same archive/manifest path as a user dropping these ZIPs.
-                                        var imported = await ImportPathAsync(zip, ct,
-                                            notifyLibraryChanged: false, refreshDerivedData: false,
-                                            allowVpkConversion: false).ConfigureAwait(false);
-                                        if (imported.Count == 0) throw new InvalidDataException("配套 ZIP 没有导入任何节点：" + zip);
-                                        guids.AddRange(imported);
-                                        affected.AddRange(LastAffectedNodeIds);
-                                        conflicts |= LastImportHasOptionPathConflicts;
-                                    }
-                                }
-                                catch
-                                {
-                                    // Include this pair's just-committed nodes even if UI default-state/notification
-                                    // initialization failed before ImportPathAsync could return their GUIDs.
-                                    guids.AddRange(_library.Snapshot.Nodes.Values.Where(node => !beforeCompanions.Contains(node.Id)
-                                        && node.Metadata.SourcePackageGuid is { } sourceGuid && companionPackageGuids.Contains(sourceGuid))
-                                        .Select(node => node.Id.Value.ToString("N")));
-                                    throw;
-                                }
-                                LogService.Info($"本模型基础运行时与开关面板已分别导入；两份正式 ZIP 保留在：{companions.Directory}。");
-
-                            }
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        RollbackVpkBatch(guids, existingBatchIds);
-                        throw;
-                    }
-                    catch (Exception exception) when (exception is IOException or InvalidOperationException
-                        or InvalidDataException or UnauthorizedAccessException or JsonException)
-                    {
-                        RollbackVpkBatch(guids, existingBatchIds);
-                        throw new InvalidOperationException(
-                            $"模型配套生成或导入失败，本批新建 Mod 已回滚（既有模型更新保留）：{exception.Message}", exception);
-                    }
-                }
-
-                LastAffectedNodeIds = affected.Distinct().ToArray();
-                LastImportHasOptionPathConflicts = conflicts;
-
-                // 同批的"模型 + 它的材质包"自动接成 主体 → 选项：用户现在要导入完之后在库里
-                // 把材质包一个个拖到模型下面，而同一批转换出来的东西本来就知道谁是谁的。
-                // **物理结构不变**（还是平铺的一个个文件夹），改的只是 option.json 的父子关系。
-                var attach = await AttachVpkBatchOptionsAsync(guids, groupOf, ct).ConfigureAwait(false);
-                if (attach.Relationships > 0)
-                {
-                    var message = attach.Hosts == 1
-                        ? $"已把 {attach.Materials} 个材质包设为同批模型的选项。"
-                        : $"已把 {attach.Materials} 个材质包挂到 {attach.Hosts} 个模型主体的选项下。";
-                    _onInfo?.Invoke(message);
-                    LogService.Info(message);
-                }
-
-                if (attach.Failures > 0)
-                {
-                    LogService.Warn($"有 {attach.Failures} 个模型主体没能建立选项关系（产物本身没问题，可在库里手动拖）。");
-                }
-
-                if (refreshDerivedData && LastAffectedNodeIds.Count != 0)
-                {
-                    await _library.RefreshCommittedContentAsync(
-                        LastAffectedNodeIds,
-                        ModContentChangeKind.Changed,
-                        alreadyInvalidated: true,
-                        cancellationToken: ct).ConfigureAwait(false);
-                }
-
-                if (notifyLibraryChanged) _library.NotifyImportCompleted();
-                return guids.Where(guid => _library.Get(guid) != null).ToList();
+                return await ImportProducedPackagesAsync(produced, ct, notifyLibraryChanged, refreshDerivedData).ConfigureAwait(false);
             }
             finally
             {
                 source.Dispose();
             }
+        }
+
+        private async Task<GameDataAuthoritySnapshot?> TryReadPatchAuthorityAsync(CancellationToken ct)
+        {
+            try
+            {
+                return await ArmorAuthorityIndexReader.TryReadAsync(_paths, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException
+                or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                // 原样导入不需要索引；真正转换时 ConvertAsync 会明确拒绝，不能悄悄退回陈旧 Payload。
+                _onError?.Invoke("Patch 装备权威索引不可读：" + exception.Message);
+                return null;
+            }
+        }
+
+        private async Task<List<string>> ImportPatchSkeletonSourceAsync(PatchSkeletonZipSource source,
+            CancellationToken ct, bool notifyLibraryChanged, bool refreshDerivedData,
+            GameDataAuthoritySnapshot? authority)
+        {
+            LastVpkImportReport = null;
+            var batch = await PatchSkeletonImportService.ConvertAsync(source, _paths,
+                stage => { _onInfo?.Invoke(stage); _onProgress?.Invoke(stage, null); }, ct,
+                authority: authority).ConfigureAwait(false);
+            if (batch.Packages.Count == 0)
+                _onInfo?.Invoke("已取消 Patch 骨架转换，本次 ZIP 未导入。");
+            else if (batch.Models.Count == 0 && batch.Packages.All(p => p.ExistingStudioModelId is null))
+                _onInfo?.Invoke("已选择原样导入 ZIP；不转换网格或骨架，不生成配套动画。");
+            else if (batch.Models.Count > 0)
+                _onInfo?.Invoke($"已转换 {batch.Models.Count} 个 Patch 护甲模型；转换组不额外导入原样包，继续复用单骨架配套及入库流程。");
+            return await ImportProducedPackagesAsync(batch.Packages, ct, notifyLibraryChanged, refreshDerivedData).ConfigureAwait(false);
+        }
+
+        private async Task<List<string>> ImportProducedPackagesAsync(IReadOnlyList<VpkProducedPackage> produced,
+            CancellationToken ct, bool notifyLibraryChanged, bool refreshDerivedData)
+        {
+            if (produced.Count == 0)
+            {
+                LastAffectedNodeIds = Array.Empty<ModNodeId>();
+                LastImportHasOptionPathConflicts = false;
+                return new List<string>();
+            }
+            if (produced.Any(p => p.OfflineBlink is not null && (!p.WantsNativeAnimation || p.IsUpdate || p.ExistingStudioModelId is not null)))
+                throw new InvalidDataException("离线眨眼需要新建一组单骨架模型与动画，不能覆盖已有配套。");
+            // VPK 与 Patch 的单骨架产物共同走这一条提交/配套/回滚链，不复制另一套打包流程。派生数据在整批之后再算一次，
+            // 否则每个 VPK 都要重算一遍全库内容事实。
+            // Durably associate every new folder (including companions) before publishing it.
+            using var pending = PendingLibraryImport.Begin(_paths);
+            var guids = new List<string>();
+            var existingBatchIds = _library.Snapshot.Nodes.Keys.Select(id => id.Value).ToHashSet();
+            // guid → 它属于哪个主体组、是主体还是材质包（挂选项关系时要用）。
+            var groupOf = new Dictionary<string, VpkProducedPackage>(StringComparer.OrdinalIgnoreCase);
+            var affected = new List<ModNodeId>();
+            var conflicts = false;
+            foreach (var package in produced)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                if (package.ExistingStudioModelId is { } existingModel)
+                {
+                    if (!existingBatchIds.Contains(existingModel.Value))
+                        throw new InvalidDataException("要继续的模型已不在当前库中，请重试导入。");
+                    var existingGuid = existingModel.Value.ToString("N");
+                    guids.Add(existingGuid);
+                    groupOf[existingGuid] = package;
+                    continue;
+                }
+
+                // **同一来源再来一次 = 更新那个 Mod。** 不新建节点、不换名字、不动顺序与启停，
+                // 素体 key 与 unit id 由 `--reuse-model` 逐位沿用（见 VpkImportService）。
+                if (package.IsUpdate && package.UpdateTargetDirectory is { } updateTarget)
+                {
+                    var updated = await SwapIntoExistingModAsync(package, updateTarget, ct).ConfigureAwait(false);
+                    if (updated is { } updatedGuid)
+                    {
+                        guids.Add(updatedGuid);
+                        groupOf[updatedGuid] = package;
+                        if (_library.Get(updatedGuid) is { } node) affected.Add(new ModNodeId(Guid.Parse(node.Guid)));
+                        continue;
+                    }
+
+                    // 换不进去就退回"新建一个"：产物是好的，用户至少能用上。
+                    _onInfo?.Invoke($"{package.UpdateTargetName}：没能更新原有 Mod（原因见上一条），改为新建一个。");
+                }
+
+                var imported = await ImportTrackedPathAsync(
+                    package.Directory,
+                    ct,
+                    notifyLibraryChanged: false,
+                    refreshDerivedData: false,
+                    // 这是转换产出，不是待转换的来源：见 ImportPathAsync 里的说明。
+                    allowVpkConversion: false, pending: pending).ConfigureAwait(false);
+                guids.AddRange(imported);
+                foreach (var guid in imported) groupOf[guid] = package;
+                affected.AddRange(LastAffectedNodeIds);
+                conflicts |= LastImportHasOptionPathConflicts;
+
+                // **不自动换甲。** 转换产物是"新 Unit id 的自定义素体"，它本来就该以
+                // 自定义素体模式存在：用户在护甲映射页把它挂到某件护甲上（或者到详情页
+                // 主动选一个目标）才算"要用它替换谁"。
+                //
+                // 以前这里会立刻换到 CLI 的缺省目标（RE-2310），后果是：用户装完一个 VPK
+                // 模组，发现自己的荣誉卫队被顶掉了，而他从没做过这个决定；想换回自定义素体
+                // 又会在换甲链路里撞上"把 Unit 搬到它自己身上"。默认不动，是更安全的语义。
+                foreach (var guid in imported)
+                    LogVpkCustomModelImported(guid);
+            }
+
+            // 「原比例」路线的后半程：模型已入库，只应用打包前已确认的护甲目标，
+            // 再按意愿全量构建骨架动画并作为 [原比例混合动画] Mod 入库。
+            // 动画失败/取消 → 整批回滚本批导入的 Mod（用户定的策略：不留半套原比例产物）。
+            var nativePackages = produced
+                .Where(package => package.NativeModelDirectory is not null)
+                .ToArray();
+            if (nativePackages.Length != 0)
+            {
+                try
+                {
+                    foreach (var package in nativePackages)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        // ⚠️ **不能拿库目录去比暂存目录。** `NativeModelDirectory` 是暂存
+                        // （`StagingRoot/pkg/...`），入库后节点在 `ModsDirectory` 下、名字还可能
+                        // 被去重改过（`CreateUniqueDirectoryName`）。旧实现直接比全路径，
+                        // 于是永远不相等 ⇒ 换甲询问与骨架动画**整段被静默跳过**，用户看到的
+                        // 就是"选了要生成动画，但没有任何进度"。
+                        //
+                        // 现在按"这一批里属于这个产物的 GUID"找，再用 `sections.json`
+                        // 挑出真正的模型主体（同目录也可能有材质节点）。
+                        var modelGuid = package.ExistingStudioModelId?.Value.ToString("N") ?? FindNativeModelGuid(guids, groupOf, package);
+                        var modDirectory = modelGuid is null ? null : TryGetModDirectory(modelGuid);
+                        if (modDirectory is null)
+                        {
+                            if (package.WantsNativeAnimation)
+                                throw new InvalidDataException("找不到本次导入的单骨架模型目录，不能提交缺少配套的模型。");
+                            continue;
+                        }
+
+                        if (package.ExistingStudioModelId is { } recoveredId && package.OfflineBlink is null)
+                        {
+                            var model = _library.Snapshot.Nodes[recoveredId];
+                            var companions = IndependentSkeletonWorkflowService.FindCompanions(_library, model);
+                            if (companions.Count > 1)
+                                throw new InvalidDataException($"「{model.Metadata.Name}」已有多套动画配套，不能自动继续导入。");
+                            if (companions.SingleOrDefault() is { } companion)
+                            {
+                                var companionDirectory = IndependentSkeletonWorkflowService.DirectoryOf(_library, companion);
+                                VpkAnimationBuildService.ValidateStoredIndependentCompanion(companionDirectory);
+                                if (!IndependentSkeletonWorkflowService.CanReuse(modDirectory, companionDirectory))
+                                    throw new InvalidDataException($"「{model.Metadata.Name}」已有的动画与模型配置不一致，请在 Mod 详情页更新配套。");
+                                // Both nodes can have been committed before a restart interrupted profile insertion.
+                                // Return the original GUIDs through the normal auto-profile path. No swap or rebuild.
+                                guids.Add(companion.Id.Value.ToString("N"));
+                                var message = $"已复用「{model.Metadata.Name}」及其动画配套，保留当前替换护甲；如需换甲，请在 Mod 详情页选择。";
+                                _onInfo?.Invoke(message);
+                                LogService.Info(message);
+                                continue;
+                            }
+                        }
+
+                        var blink = package.OfflineBlink;
+                        var modelId = new ModNodeId(Guid.Parse(modelGuid!));
+                        var animationBuildRoot = Path.Combine(Path.GetTempPath(), "hd2animations-" + Guid.NewGuid().ToString("N"));
+                        try
+                        {
+                            string? blinkStaging = null;
+                            var routeToken = Guid.NewGuid().ToString("N");
+                            if (blink is not null)
+                            {
+                                var gameData = SettingsService.GetGameDataFolder();
+                                await VpkOfflineBlinkBuildService.CompileModelAsync(modelGuid!, modDirectory, package.TargetArmor, blink,
+                                    new VpkHostContext(gameData, _paths), text => _onProgress?.Invoke(text, null), ct).ConfigureAwait(false);
+                                await _library.InvalidateContentNodeAsync(modelId, CancellationToken.None).ConfigureAwait(false);
+                                await _library.RefreshCommittedContentAsync([modelId], ModContentChangeKind.Changed,
+                                    alreadyInvalidated: true, notifyContentChange: false, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                                _onProgress?.Invoke($"正在使用 {VpkOfflineBlinkOptions.Workers} 个进程烘焙独立眨眼", null);
+                                blinkStaging = Path.Combine(animationBuildRoot, VpkOfflineBlinkBuildService.GroupDirectory);
+                                Directory.CreateDirectory(animationBuildRoot);
+                                await VpkOfflineBlinkBuildService.BakeAsync(modelGuid!, modDirectory, blink, blinkStaging, routeToken, gameData, ct).ConfigureAwait(false);
+                            }
+                            else if (package.TargetArmor is { } targetArmor)
+                                await ApplyTargetArmorAsync(modelGuid!, modDirectory, targetArmor, ct).ConfigureAwait(false);
+
+                            if (!package.WantsNativeAnimation) continue;
+                            var modelBaseName = Path.GetFileName(modDirectory);
+                            var animationName = VpkImportService.SingleAnimationPrefix + "(" + (modelBaseName.StartsWith(VpkImportService.SingleModelPrefix, StringComparison.Ordinal)
+                                ? modelBaseName[VpkImportService.SingleModelPrefix.Length..] : modelBaseName) + ")";
+                            _onProgress?.Invoke($"正在为 {modelBaseName} 生成单骨架动画", null);
+                            Action<string, int, int, string> animationProgress = (phase, done, total, text) =>
+                                _onProgress?.Invoke(text, total == 0 ? null : (double)done / total);
+                            var animationRuntime = await VpkAnimationBuildService.BuildSingleAsync(
+                                modDirectory, Path.Combine(animationBuildRoot, "build"), animationProgress, ct,
+                                threads: package.AnimationThreads, sourceModelNodeId: modelGuid).ConfigureAwait(false);
+                            var animationPackageDirectory = Path.Combine(Path.GetDirectoryName(animationRuntime)!, animationName);
+                            Directory.CreateDirectory(animationPackageDirectory);
+                            foreach (var file in Directory.EnumerateFiles(animationRuntime))
+                                File.Copy(file, Path.Combine(animationPackageDirectory, Path.GetFileName(file)), overwrite: true);
+                            var animationGuids = await ImportTrackedPathAsync(animationPackageDirectory, ct, notifyLibraryChanged: false,
+                                refreshDerivedData: false, allowVpkConversion: false, pending: pending).ConfigureAwait(false);
+                            if (animationGuids.Count == 0) throw new InvalidDataException("单骨架动画配套未入库。");
+                            guids.AddRange(animationGuids);
+                            affected.AddRange(LastAffectedNodeIds);
+                            conflicts |= LastImportHasOptionPathConflicts;
+                            if (blinkStaging is not null)
+                            {
+                                if (animationGuids.Count != 1 || !Guid.TryParse(animationGuids[0], out var parsed))
+                                    throw new InvalidDataException("未找到唯一的单骨架动画配套。");
+                                var owner = new ModNodeId(parsed);
+                                if (existingBatchIds.Contains(parsed))
+                                    throw new InvalidDataException("离线眨眼不能覆盖已有动画配套。");
+                                var directory = IndependentSkeletonWorkflowService.DirectoryOf(_library, _library.Snapshot.Nodes[owner]);
+                                ct.ThrowIfCancellationRequested();
+                                VpkOfflineBlinkBuildService.Commit(modDirectory, directory, blinkStaging, routeToken);
+                                LogService.Info($"「{animationName}」已包含{(blink!.HeadMergeIntoBody ? "头身合并" : "独立头盔")}离线眨眼补丁组；间隔 {blink.Interval} 秒。");
+                            }
+                            LogService.Info($"骨架动画「{animationName}」已作为独立 Mod 导入，与 {modelBaseName} 成套启用/停用。");
+                        }
+                        finally { VpkImportService.DeleteQuietly(animationBuildRoot); }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    RollbackVpkBatch(guids, existingBatchIds);
+                    throw;
+                }
+                catch (Exception exception) when (exception is IOException or InvalidOperationException
+                    or InvalidDataException or UnauthorizedAccessException or JsonException or KeyNotFoundException)
+                {
+                    RollbackVpkBatch(guids, existingBatchIds);
+                    throw new InvalidOperationException(
+                        $"模型配套生成或导入失败，本批新建 Mod 已回滚（既有模型更新保留）：{exception.Message}", exception);
+                }
+            }
+
+            // Required content is complete. Being interrupted in optional UI/Profile insertion
+            // or in derived-data refresh must not mark a finished Mod as polluted.
+            pending.Complete();
+            LastAffectedNodeIds = affected.Distinct().ToArray();
+            LastImportHasOptionPathConflicts = conflicts;
+
+            // 同批的"模型 + 它的材质包"自动接成 主体 → 选项：用户现在要导入完之后在库里
+            // 把材质包一个个拖到模型下面，而同一批转换出来的东西本来就知道谁是谁的。
+            // **物理结构不变**（还是平铺的一个个文件夹），改的只是 option.json 的父子关系。
+            var attach = await AttachVpkBatchOptionsAsync(guids, groupOf, ct).ConfigureAwait(false);
+            if (attach.Relationships > 0)
+            {
+                var message = attach.Hosts == 1
+                    ? $"已把 {attach.Materials} 个材质包设为同批模型的选项。"
+                    : $"已把 {attach.Materials} 个材质包挂到 {attach.Hosts} 个模型主体的选项下。";
+                _onInfo?.Invoke(message);
+                LogService.Info(message);
+            }
+
+            if (attach.Failures > 0)
+            {
+                LogService.Warn($"有 {attach.Failures} 个模型主体没能建立选项关系（产物本身没问题，可在库里手动拖）。");
+            }
+
+            if (refreshDerivedData && LastAffectedNodeIds.Count != 0)
+            {
+                await _library.RefreshCommittedContentAsync(
+                    LastAffectedNodeIds,
+                    ModContentChangeKind.Changed,
+                    alreadyInvalidated: true,
+                    cancellationToken: ct).ConfigureAwait(false);
+            }
+
+            if (notifyLibraryChanged) _library.NotifyImportCompleted();
+            return guids.Where(guid => _library.Get(guid) != null).ToList();
         }
 
         /// <summary>一次"把同批材质包挂成选项"的结果。<c>Relationships</c> = 实际新建的关系条数。</summary>

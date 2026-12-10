@@ -876,7 +876,7 @@ namespace HD2ModManager.Services
             finally { _libraryMutationGate.Release(); }
         }
 
-        public async Task<string> ReplaceStoredFilesAsync(ModNodeId nodeId, string generatedDirectory, CancellationToken cancellationToken = default)
+        public async Task<string> ReplaceStoredFilesAsync(ModNodeId nodeId, string generatedDirectory, CancellationToken cancellationToken = default, IReadOnlyList<string>? generatedMetadataFiles = null, bool notifyContentChange = true)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(generatedDirectory);
             var sourceDirectory = Path.GetFullPath(generatedDirectory);
@@ -895,6 +895,13 @@ namespace HD2ModManager.Services
                 if (string.Equals(sourceDirectory, targetDirectory, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("输出目录不能与当前 Mod 目录相同。");
 
                 var sourcePatchFiles = EnumeratePatchFiles(sourceDirectory).ToArray();
+                var metadataFiles = (generatedMetadataFiles ?? Array.Empty<string>()).Select(name =>
+                {
+                    if (Path.GetFileName(name) != name || name.StartsWith('.')) throw new InvalidDataException("配套元数据必须为明确的根文件名。");
+                    var path = Path.Combine(sourceDirectory, name);
+                    if (!File.Exists(path)) throw new FileNotFoundException("配套元数据不完整。", path);
+                    return path;
+                }).ToArray();
                 if (sourcePatchFiles.Length == 0) throw new InvalidOperationException("生成结果中没有可导入的 Patch 文件。");
 
                 backupDirectory = Path.Combine(_paths.DataDirectory, "mod-replacement-backups", nodeId.Value.ToString("N"), DateTime.Now.ToString("yyyyMMdd-HHmmssfff"));
@@ -906,7 +913,7 @@ namespace HD2ModManager.Services
                 {
                     // 保留 Mod 自有的非 Patch 文件，仅以生成结果替换 Patch 及其 sidecar。
                     CopyNonPatchFiles(rollbackDirectory, targetDirectory, cancellationToken);
-                    CopyFiles(sourceDirectory, targetDirectory, sourcePatchFiles, cancellationToken);
+                    CopyFiles(sourceDirectory, targetDirectory, sourcePatchFiles.Concat(metadataFiles), cancellationToken);
                     SetDirectoryReadOnly(targetDirectory, readOnly: true);
                 }
                 catch
@@ -929,6 +936,7 @@ namespace HD2ModManager.Services
                         new[] { nodeId },
                         ModContentChangeKind.Changed,
                         alreadyInvalidated: true,
+                        notifyContentChange: notifyContentChange,
                         cancellationToken: CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception exception)
@@ -995,6 +1003,12 @@ namespace HD2ModManager.Services
                         .Where(blocker => blocker.Severity == SafeModDeletionBlockerSeverity.Blocking)
                         .Select(blocker => blocker.Message));
                     throw new InvalidOperationException($"删除计划被安全检查阻止：{blockers}");
+                }
+                foreach (var warning in deletionPlan.Blockers
+                    .Where(blocker => blocker.Severity == SafeModDeletionBlockerSeverity.Warning
+                        && blocker.Code == "PhysicalPathSharedWithSurvivingNode"))
+                {
+                    LogService.Info($"删除 Mod：共享目录保留文件（{string.Join("、", warning.RelativePaths)}），仅移除选中的库记录。");
                 }
                 nodeIds = deletionPlan.LibraryNodeRemovals
                     .Select(removal => removal.NodeId)
@@ -1110,6 +1124,60 @@ namespace HD2ModManager.Services
                 return ToEntity(result.Node, includePatchFiles: false);
             }
             finally { _libraryMutationGate.Release(); }
+        }
+
+        /// <summary>
+        /// 注册（或更新）一个**带载荷**的库节点：目录和文件已经在磁盘上，这里只把它登记进快照。
+        /// <para>
+        /// 用途：高位覆盖要生成一个独立的库条目——它有自己的目录、自己的 patch，
+        /// 既不是导入（没有来源包），也不是逻辑容器（确实有载荷），所以走不了
+        /// <see cref="CreateLogicalContainerAsync"/>。patch 组按目录里的真实文件算，
+        /// 和对账扫描同一套规则；内容指纹留空，下次对账会自己补上。
+        /// </para>
+        /// </summary>
+        public async Task<ModNode> UpsertPayloadNodeAsync(ModNodeId nodeId, string relativePath, string name,
+            string? notes, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+            await _libraryMutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                // ProfileService 与本服务共用同一个库存储，但各自持有内存快照。
+                // 事务必须从最新持久快照开始，否则会把别人的改动覆盖掉。
+                _snapshot = await _manager.LoadOrCreateAsync(cancellationToken).ConfigureAwait(false);
+                var directory = Path.GetFullPath(Path.Combine(_paths.ModsDirectory, relativePath));
+                var groups = DiscoverPatchGroups(directory);
+                var now = DateTimeOffset.UtcNow;
+                var created = _snapshot.Nodes.TryGetValue(nodeId, out var existing)
+                    ? existing.Metadata.CreatedUtc
+                    : now;
+                var node = new ModNode(nodeId, relativePath,
+                    new ModNodeMetadata(name, notes, created, now, ModNodeKind.Standard),
+                    groups, Array.Empty<ModNodeId>());
+                _snapshot = await _manager.UpsertNodeAsync(node, cancellationToken).ConfigureAwait(false);
+                Interlocked.Increment(ref _stateVersion);
+                RebuildIndex(buildDerivedData: false);
+                SnapshotChanged?.Invoke(this, EventArgs.Empty);
+                return node;
+            }
+            finally { _libraryMutationGate.Release(); }
+        }
+
+        /// <summary>目录里真实存在的 patch 组（按 archive hex + 原始序号）。</summary>
+        private static IReadOnlyList<PatchGroupKey> DiscoverPatchGroups(string directory)
+        {
+            if (!Directory.Exists(directory)) return Array.Empty<PatchGroupKey>();
+            var parser = CoreServices.CreatePatchFileNameParser();
+            var groups = new HashSet<PatchGroupKey>();
+            foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
+            {
+                if (parser.TryParse(Path.GetFileName(path), out var info)
+                    && info is not null
+                    && info.SidecarKind == PatchSidecarKind.Base)
+                    groups.Add(new PatchGroupKey(info.ArchiveHex16, info.PatchIndex));
+            }
+            return groups.OrderBy(group => group.ArchiveHex16, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(group => group.PatchIndex).ToArray();
         }
 
         public async Task<ModRelationshipMutationResult> AddOptionsToHostAsync(
@@ -1529,8 +1597,12 @@ namespace HD2ModManager.Services
         private static void CopyNonPatchFiles(string sourceDirectory, string destinationDirectory, CancellationToken cancellationToken)
         {
             var parser = CoreServices.CreatePatchFileNameParser();
+            var blinkDirectory = Path.Combine(sourceDirectory, VpkOfflineBlinkBuildService.GroupDirectory);
             var files = Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.AllDirectories)
-                .Where(path => !parser.TryParse(Path.GetFileName(path), out _));
+                .Where(path => !parser.TryParse(Path.GetFileName(path), out _)
+                    // A companion refresh replaces ordinary consumers, not the separately gated blink group.
+                    || (File.Exists(Path.Combine(blinkDirectory, "blink.json"))
+                        && string.Equals(Path.GetDirectoryName(path), blinkDirectory, StringComparison.OrdinalIgnoreCase)));
             CopyFiles(sourceDirectory, destinationDirectory, files, cancellationToken);
         }
 

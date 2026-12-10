@@ -9,7 +9,10 @@ namespace HD2ModCore.Infrastructure;
 // Purpose: Persists deep information products in a common JSON envelope without affecting deployment.
 public sealed class JsonModInformationCache : IModInformationCache
 {
-	private const string ProducerVersion = "information-center-v1";
+	private const string ProducerVersionBase = "information-center-v1";
+	/// <summary>算这份事实的那份代码；换了构建就换值，缓存随之失效（见 <see cref="CacheProducerIdentity"/>）。</summary>
+	private static readonly string ProducerVersion =
+		CacheProducerIdentity.Of(ProducerVersionBase, typeof(JsonModInformationCache));
 	private const int SchemaVersion = 1;
 	private readonly string _directory;
 	private static readonly JsonSerializerOptions Options = CreateOptions();
@@ -35,7 +38,8 @@ public sealed class JsonModInformationCache : IModInformationCache
 		{
 			await using var stream = File.OpenRead(path);
 			var envelope = await JsonSerializer.DeserializeAsync<CacheEnvelope<T>>(stream, Options, cancellationToken).ConfigureAwait(false);
-			if (envelope is not { SchemaVersion: SchemaVersion } || envelope.Generation != generation)
+			if (envelope is not { SchemaVersion: SchemaVersion } || envelope.Generation != generation
+				|| envelope.ProducerVersion != ProducerVersion)
 			{
 				TryDelete(path);
 				return default;
@@ -56,11 +60,12 @@ public sealed class JsonModInformationCache : IModInformationCache
 			{
 				await using var stream = File.OpenRead(path);
 				var envelope = await JsonSerializer.DeserializeAsync<CacheEnvelope<T>>(stream, Options, cancellationToken).ConfigureAwait(false);
-				if (envelope is not { SchemaVersion: SchemaVersion } || envelope.NodeId != nodeId)
+				if (envelope is null || envelope.SchemaVersion != SchemaVersion || envelope.ProducerVersion != ProducerVersion)
 				{
-					if (envelope is not { SchemaVersion: SchemaVersion }) TryDelete(path);
+					TryDelete(path);
 					continue;
 				}
+				if (envelope.NodeId != nodeId) continue;
 				if (latest is null || envelope.BuiltUtc > latest.BuiltUtc)
 					latest = new ModInformationCacheEntry<T>(envelope.Generation, envelope.Data, envelope.BuiltUtc);
 			}

@@ -15,6 +15,13 @@ namespace HD2ModCore.Infrastructure;
 ///
 /// 槽位/身形一律取自同一张权威表（注册文件的件表），两侧编号因此自洽；不混用 unit 自身
 /// 的 <c>CustomizationInfo</c> 编号——两套编号在 5/6/7 档并不一致。
+///
+/// <para>
+/// <b>受保护的原生 Unit</b>（<c>protectedUnits</c>，Native First 认证要用的那些）只约束
+/// "隐藏"这一类写入：缺槽位时改发自链接，绝不把它们指向隐藏 unit。真实 unit → 真实 unit
+/// 的覆盖仍然照发——那是用户要的外观；而 Native First 接管时本来就会把这些件藏起来换成
+/// 自己的模型，覆盖只影响"穿的是被映射的那套护甲"时的显示。
+/// </para>
 /// </summary>
 public static class WardrobeLinkCompiler
 {
@@ -48,7 +55,8 @@ public static class WardrobeLinkCompiler
 		IReadOnlyList<RuntimeArmorRegistryMapping> mappings,
 		int revision,
 		bool enabled,
-		IReadOnlyList<RuntimeArmorRegistryModel>? models = null)
+		IReadOnlyList<RuntimeArmorRegistryModel>? models = null,
+		IReadOnlySet<ulong>? protectedUnits = null)
 	{
 		ArgumentNullException.ThrowIfNull(snapshot);
 		ArgumentNullException.ThrowIfNull(mappings);
@@ -119,14 +127,19 @@ public static class WardrobeLinkCompiler
 					donor = ResolvePartFallback(index, body, piece.Slot);
 				}
 				// 来源缺这个槽位 ⇒ 隐藏。不能让目标件原样显示：那会留下"没被替换"的残留件。
-				var donorHex = donor ?? HiddenUnit;
+				// 但**受 Native First 保护的原生 Unit 绝不能指向隐藏 Unit**：隐藏会把它的
+				// mesh 数变成 0，运行时认证直接 assert 失败（2026-12-01 实测停在
+				// native_helmet_waiting）。这一格改发自链接，等于"不覆盖"，外观留给原生。
 				var own = Hex(piece.UnitAssetKey.FileId);
+				var donorHex = donor ?? (protectedUnits is not null && protectedUnits.Contains(piece.UnitAssetKey.FileId)
+					? own
+					: HiddenUnit);
 				// 自链接也要发：键集必须只由"目标护甲有哪些件"决定，与来源无关。否则换源时
 				// 键集会抖动（这套外观里恰好同键的件会消失），运行时那边就成了"删除"——
 				// 而删除的映射按契约不释放，会在引擎覆盖表里不断累积，最终撞上表容量。
 				var line = own + "," + donorHex;
 				if (!seen.Add(line)) continue;
-				if (donor is null) hidden++;
+				if (donor is null && donorHex == HiddenUnit) hidden++;
 				lines.Add("link=" + line);
 			}
 		}

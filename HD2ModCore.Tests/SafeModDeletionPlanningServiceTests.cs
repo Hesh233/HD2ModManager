@@ -151,6 +151,28 @@ public sealed class SafeModDeletionPlanningServiceTests
 		Assert.Contains(plan.SurvivingOptionHostRelationsToStrip, item => item.OptionId == malformed.Id && item.RemovedHostId == root.Id);
 	}
 
+	// 两条库记录指向同一个物理目录时只删其中一条：不能因为"会删掉别的节点的文件"而阻止。
+	// 目录留给存活节点，删除最后一条记录时才真正清理目录，因此不会产生指向空目录的脏节点。
+	[Fact]
+	public void SharedPhysicalPath_WithSurvivingNode_IsWarning_AndDeletesOnlyRequestedNode()
+	{
+		var requested = Node("Requested", "shared-path", ModNodeKind.Standard);
+		var survivor = Node("Survivor", "SHARED-PATH", ModNodeKind.Standard);
+		var snapshot = Snapshot(null, requested, survivor);
+
+		var plan = Service.Plan(snapshot, [requested.Id], SafeModDeletionScope.Selected, SafeModDeletionSafetySnapshot.EmptyKnown);
+
+		Assert.False(plan.IsBlocked);
+		Assert.Equal([requested.Id], plan.LibraryNodeRemovals.Select(item => item.NodeId).ToArray());
+		var warning = Assert.Single(plan.Blockers, item => item.Code == "PhysicalPathSharedWithSurvivingNode");
+		Assert.Equal(SafeModDeletionBlockerSeverity.Warning, warning.Severity);
+		Assert.Contains(requested.Id, warning.RelatedNodeIds);
+		Assert.Contains(survivor.Id, warning.RelatedNodeIds);
+		var path = Assert.Single(plan.PhysicalRelativePaths);
+		Assert.True(path.IsSafeRelativePath);
+		Assert.Equal([requested.Id], path.NodeIds);
+	}
+
 	[Fact]
 	public void DuplicateRequestedIds_AreCollapsedButReportedInRequestedProjection()
 	{

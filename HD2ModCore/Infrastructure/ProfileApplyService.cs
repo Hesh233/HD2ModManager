@@ -13,6 +13,7 @@ public sealed class ProfileApplyService : IProfileApplyService
 	private readonly DeploymentCapabilityService _capabilityService;
 	private readonly OptionActivationStore _optionActivations;
 	private readonly ILuaDeploymentService _luaDeploymentService;
+	private readonly StoragePaths _storagePaths;
 
 	public ProfileApplyService(
 		IModInformationCenter informationCenter,
@@ -29,6 +30,7 @@ public sealed class ProfileApplyService : IProfileApplyService
 		_capabilityService = capabilityService ?? new DeploymentCapabilityService();
 		_optionActivations = optionActivations ?? new OptionActivationStore(Path.Combine((paths ?? new StoragePaths(AppContext.BaseDirectory)).ModsDirectory, "option-activations.json"));
 		_luaDeploymentService = luaDeploymentService ?? new LuaDeploymentService();
+		_storagePaths = paths ?? new StoragePaths(AppContext.BaseDirectory);
 	}
 
 	public async ValueTask<ApplyResult> ApplyAsync(
@@ -102,6 +104,46 @@ public sealed class ProfileApplyService : IProfileApplyService
 			DeploymentMethod = capability.Method.Value,
 			UseFastLinkValidation = capability.Method.Value is DeploymentMethod.HardLink or DeploymentMethod.SymbolicLink,
 		};
+		try
+		{
+			// 路由与 Chef 投影必须由同一份已提交的映射 revision 生成：先让映射页写完工作区，
+			// 再在部署时读它，避免首次应用拿到 N−1。
+			RuntimeArmorRegistryDocument? registry = null;
+			var mappingEnabled = true;
+			if (NativeFirstArmorMode.Enabled)
+			{
+				var registryService = new RuntimeArmorRegistryService(_storagePaths);
+				registry = await registryService
+					.ReadWorkspaceDocumentOrEmptyAsync(cancellationToken).ConfigureAwait(false);
+				// 工作区还没建过（首次使用）不算"关闭映射"，保持旧的 wardrobe 回退语义；
+				// 只有用户显式关掉总开关（enabled=false）才让模型对全部原生护甲通配。
+				mappingEnabled = !File.Exists(registryService.WorkspacePath) || registry.Enabled;
+			}
+			var mdl3Data = NativeFirstArmorMode.Enabled && await R27PhysicsDeployment.UsesMdl3DataAsync(plan, cancellationToken).ConfigureAwait(false);
+			var routeBuild = await NativeFirstArmorDeployment.BuildAsync(
+				plan, effectiveProfile, snapshot, modsRootDirectory, _storagePaths, cancellationToken, registry,
+				mappingEnabled, includeManualRoutes: !mdl3Data, includeMdl3Data: mdl3Data).ConfigureAwait(false);
+			// 单套模型接不上（目标不是护甲、缺同套头盔、缺动画包）只记 Warning，照样把其余骨架/模型部署出去。
+			if (routeBuild.Issues.Count > 0)
+				plan = plan with { Issues = plan.Issues.Concat(routeBuild.Issues).ToArray() };
+			var blink = await OfflineBlinkDeployment.PrepareAsync(plan, effectiveProfile, snapshot, modsRootDirectory, cancellationToken).ConfigureAwait(false);
+			plan = await R27PhysicsDeployment.PrepareAsync(blink.Plan, Path.Combine(modsRootDirectory, ".runtime", "r27-deployment"), cancellationToken, blink.Layouts, routeBuild.Route, routeBuild.ManualRoutes, routeBuild.Mdl3Data).ConfigureAwait(false);
+			// 骨架与通道一起换的模型：显示 Unit 必须在资源里就带状态机，否则运行时 set 会崩进程。
+			// 这一步放在所有骨架/物理校验之后——前面的校验都按库里原件做，改写在最后，库里的包不动。
+			if (routeBuild.Attach.Count > 0)
+			{
+				var attached = await NativeFirstStateMachineAttachment.PrepareAsync(
+					plan, routeBuild.Attach, Path.Combine(modsRootDirectory, ".runtime", "sm-attach"), cancellationToken).ConfigureAwait(false);
+				if (attached.Issues.Count > 0)
+					plan = attached.Plan with { Issues = attached.Plan.Issues.Concat(attached.Issues).ToArray() };
+				else plan = attached.Plan;
+			}
+		}
+		catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or OverflowException or ArgumentException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+		{
+			return new ApplyResult(false, [], null, plan.Issues.Append(new CoreIssue(CoreIssueSeverity.Error,
+				"R27PhysicsDeploymentFailed", $"生成 R27 骨架/物理配置失败，未应用到游戏：{error.Message}", ExceptionMessage: error.ToString())).ToArray());
+		}
 		return await _executor.ExecuteAsync(plan, cancellationToken).ConfigureAwait(false);
 	}
 

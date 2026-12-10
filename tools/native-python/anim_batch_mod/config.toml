@@ -238,3 +238,18 @@ allow_additive = true
 [vpk_conversion]
 # Opt-in: merge procedural wrist weights into forearm; keep all bones and VRD.
 merge_wrist_weights = false
+
+# --- 单骨架物理/VRD 烘培（只有 --physics-bake 路线读取，普通 batch/单骨架路线完全忽略）---
+# 2026-12-08 从管理器分支同步：本段缺失时烘培仍用内置默认值（channels=extend、package=unit）。
+[single_skeleton_physics]
+# extend：保留 91 条原生通道，再追加弹簧/VRD 通道；strict：只写报告不改动画通道。
+channels = "extend"
+# unit：扩展骨表并入显示件所在的 patch（同包自包含）；separate：骨表单独写 patch_N。
+package = "unit"
+# 动作位移表（相对本 config.toml）。缺文件时烘培照常出物理，只是跑动类没有根位移。
+# 该表按更新前的 3180 条动画标定，新游戏新增的动画 id 不在表内即为无位移。
+displacement_config = "运行时配套/动画配置.txt"
+fps = 30
+warmup_loops = 3
+nonupright_gravity = true
+nonupright_up_source = "foot"

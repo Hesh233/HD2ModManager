@@ -1,4 +1,5 @@
 using System.Globalization;
+using HD2ModAdaptation.Analysis;
 using HD2ModCore.Decoration;
 using HD2ModCore.Domain;
 
@@ -239,23 +240,26 @@ public static class SectionalCompiler
 			.SelectMany(kit => kit.Pieces)
 			.Select(piece => new SectionalTargetUnit(
 				new AssetKey(piece.UnitAssetKey.TypeId, piece.UnitAssetKey.FileId),
-				ArmorCell.FromRegistryCoordinates((int)piece.Slot, (int)piece.PieceType)))
-			.GroupBy(target => target.Key)
-			.Select(group => group.First())
+				ArmorCell.FromRegistryCoordinates((int)piece.Slot, (int)piece.PieceType),
+				piece.BodyVariant))
 			.ToArray();
 		if (targets.Length == 0)
 			return SectionalCompileResult.Failure(
 				$"{selected.DisplayName} 的权威表里没有任何 unit。", SectionalCompileKind.Armor);
 
 		var source = sourceMap.Units
-			.Select(unit => new SectionalSourceUnit(unit.FileId, CellOf(unit)))
+			.Select(unit => new SectionalSourceUnit(
+				unit.FileId,
+				CellOf(unit),
+				ArmorStructure.ParseBody(unit.BodyType)))
 			.ToArray();
 
-		var plan = SectionalCompilePlanner.Build(source, targets, headMergeIntoBody);
 		var staging = CreateStagingDirectory();
 
 		try
 		{
+			// 规划器对目标键的身份冲突抛 InvalidDataException，必须落在既有 catch 内转成失败结果。
+			var plan = SectionalCompilePlanner.Build(source, targets, headMergeIntoBody);
 			var renames = plan.Replacements
 				.Select(replacement => new SectionalUnitRename(replacement.Source.FileId, replacement.Target.Key))
 				.ToArray();
@@ -387,22 +391,24 @@ public static class SectionalCompiler
 		return File.Exists(path) ? path : null;
 	}
 
-	/// <summary>sections.json 里的一行 → 注册表格子。认不出来的部位一律 <see cref="ArmorCell.Unknown"/>。</summary>
-	private static ArmorCell CellOf(WardrobeSectionMapUnit unit)
+	/// <summary>sections.json 里的一行 → 注册表格子。部位或件级类型未知时一律 <see cref="ArmorCell.Unknown"/>。</summary>
+	internal static ArmorCell CellOf(WardrobeSectionMapUnit unit)
 	{
 		var part = ArmorStructure.TryParse(unit.Slot);
 		if (part is null) return ArmorCell.Unknown;
 		var slot = ArmorStructure.SlotOf(part.Value);
 		if (slot is null) return ArmorCell.Unknown;
-		return new ArmorCell((int)slot.Value, LayerOf(unit.PieceType));
+		var layer = LayerOf(unit.PieceType);
+		return layer is null ? ArmorCell.Unknown : new ArmorCell((int)slot.Value, layer.Value);
 	}
 
-	/// <summary>件级 PieceType 字符串 → 层号（0 内层 / 1 护甲 / 2 装饰）。</summary>
-	private static int LayerOf(string? pieceType) => pieceType?.Trim().ToLowerInvariant() switch
+	/// <summary>件级 PieceType 字符串 → 层号（0 内层 / 1 护甲 / 2 装饰）；未知类型不猜成内层。</summary>
+	private static int? LayerOf(string? pieceType) => pieceType?.Trim().ToLowerInvariant() switch
 	{
+		"undergarment" => 0,
 		"armor" => 1,
 		"accessory" => 2,
-		_ => 0,
+		_ => null,
 	};
 
 	/// <summary>目标 unit 键 → 来源 unit 键（写进 sections.json 的 <c>SourceUnit</c>，供将来就地烘焙翻译）。</summary>
@@ -418,11 +424,12 @@ public static class SectionalCompiler
 	/// 从来源表取出每个 unit 的身份（<c>sections.json</c> 里的槽位/层/身形/重量）。
 	/// <para>
 	/// 自身素体合成（键不变）直接按 <c>fileId</c> 对齐；换到目标护甲时按
-	/// <paramref name="plan"/> 的 <c>目标键 → 来源键</c> 对齐——几何搬过去了，身份跟着搬。
+	/// <paramref name="plan"/> 的 <c>目标键 → 来源键</c> 对齐。几何跟着来源走，
+	/// 但槽位、层和身材必须写成**目标权威身份**；只有重量沿用来源。
 	/// 找不到来源的 unit（目标是隐藏壳之类）不写身份：宁可空着，也不要编一个。
 	/// </para>
 	/// </summary>
-	private static IReadOnlyDictionary<string, WardrobeSectionMapUnitIdentity> SourceUnitIdentities(
+	internal static IReadOnlyDictionary<string, WardrobeSectionMapUnitIdentity> SourceUnitIdentities(
 		WardrobeSectionMapDocument sourceMap,
 		SectionalCompilePlan? plan)
 	{
@@ -441,8 +448,14 @@ public static class SectionalCompiler
 		var translated = new Dictionary<string, WardrobeSectionMapUnitIdentity>(StringComparer.OrdinalIgnoreCase);
 		foreach (var replacement in plan.Replacements)
 		{
-			if (bySource.TryGetValue(replacement.Source.FileId, out var identity))
-				translated[replacement.Target.FileId] = identity;
+			if (!bySource.TryGetValue(replacement.Source.FileId, out var sourceIdentity))
+				continue;
+			var part = ArmorStructure.FromSlot((uint)replacement.Target.Cell.Slot);
+			translated[replacement.Target.FileId] = new WardrobeSectionMapUnitIdentity(
+				part.ToString(),
+				SectionalModelDefinition.PieceTypeName((uint)replacement.Target.Cell.Layer),
+				replacement.Target.Body.ToString(),
+				sourceIdentity.Weight);
 		}
 
 		return translated;

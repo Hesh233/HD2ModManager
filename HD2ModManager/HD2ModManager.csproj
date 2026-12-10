@@ -16,11 +16,23 @@
     <Compile Remove="ViewModels\BatchDecorationPlanPageViewModel.cs" />
     <Compile Remove="Services\DecorationPatchSnapshotService.cs" />
   </ItemGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(UseInstalledDependencyReferences)' != 'true'">
     <ProjectReference Include="..\HD2ModCore\HD2ModCore.csproj" />
+    <!-- 倍率视界左侧要现场解析 VPK 几何，直接引用零依赖的 SourceModel 工程。
+         发布配置走下方 UseInstalledDependencyReferences 的 DLL 引用，不受影响。 -->
+    <ProjectReference Include="..\HD2SourceModel\HD2SourceModel.csproj" />
     <!-- Build the headless companion with the desktop application, without
          making the WPF application depend on the CLI assembly at runtime. -->
     <ProjectReference Include="..\HD2ModCli\HD2ModCli.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UseInstalledDependencyReferences)' == 'true'">
+    <Reference Include="HD2ModCore"><HintPath>$(InstalledDependencyDirectory)\HD2ModCore.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="HD2ModAdaptation"><HintPath>$(InstalledDependencyDirectory)\HD2ModAdaptation.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="HD2SourceMigration"><HintPath>$(InstalledDependencyDirectory)\HD2SourceMigration.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="HD2SourceModel"><HintPath>$(InstalledDependencyDirectory)\HD2SourceModel.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="HD2GameItemAssets"><HintPath>$(InstalledDependencyDirectory)\HD2GameItemAssets.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Decryptor"><HintPath>$(InstalledDependencyDirectory)\Decryptor.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.Data.Sqlite"><HintPath>$(InstalledDependencyDirectory)\Microsoft.Data.Sqlite.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
   <ItemGroup>
     <Resource Include="Resources\helldivers2.ico" />
@@ -35,6 +47,8 @@
       <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </Content>
     <Resource Include="Resources\helldivers2.png" />
+    <!-- 倍率视界右侧的 B-01 正面参考图（离线渲染一次，运行时只读静态图片）。 -->
+    <Resource Include="Resources\ScaleReference\b01-front-reference.png" />
     <!-- Ship one consistent, versioned metadata snapshot so first launch and
          GameData indexing do not depend on GitHub being reachable. Online
          metadata maintenance can still safely replace these files later. -->
@@ -68,7 +82,7 @@
     <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\tools\native-python\anim_batch_mod\runtime\python.exe')"
            Text="先运行 tools/BuildNativeRuntime.ps1，再发布包含原生骨架转换的管理器。" />
   </Target>
-  <Target Name="CopyHd2ModCliArtifacts" AfterTargets="Build">
+  <Target Name="CopyHd2ModCliArtifacts" AfterTargets="Build" Condition="'$(UseInstalledDependencyReferences)' != 'true'">
     <MSBuild Projects="$(MSBuildProjectDirectory)\..\HD2ModCli\HD2ModCli.csproj" Targets="GetHd2ModCliArtifactFiles" Properties="Configuration=$(Configuration);Platform=$(Platform);BaseOutputPath=$(BaseOutputPath)">
       <Output TaskParameter="TargetOutputs" ItemName="Hd2ModCliArtifact" />
     </MSBuild>
@@ -93,6 +107,6 @@
   <Target Name="ValidateAnimationConfigurationBaseline" BeforeTargets="PrepareForBuild;Publish">
     <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\tools\native-python\anim_batch_mod\runtime\python.exe')" Text="Official animation Python is missing; run tools/BuildNativeRuntime.ps1 first." />
     <Exec Command="&quot;$(MSBuildProjectDirectory)\..\tools\native-python\anim_batch_mod\runtime\python.exe&quot; -X utf8 &quot;$(MSBuildProjectDirectory)\..\tools\check_animation_config.py&quot; --source-config &quot;$(MSBuildProjectDirectory)\..\..\config.toml&quot; --bundle-root &quot;$(MSBuildProjectDirectory)\..\tools\native-python\anim_batch_mod&quot;" />
-    <Exec Command="&quot;$(MSBuildProjectDirectory)\..\tools\native-python\anim_batch_mod\runtime\python.exe&quot; -X utf8 &quot;$(MSBuildProjectDirectory)\..\tools\check_attachment_profile.py&quot; --bundle-root &quot;$(MSBuildProjectDirectory)\..\tools\native-python\anim_batch_mod&quot; --source-policy &quot;$(MSBuildProjectDirectory)\..\HD2PhysBoneCompat\src\production\attachment_repair_policy.json&quot;" />
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\..\tools\native-python\anim_batch_mod\runtime\python.exe&quot; -X utf8 &quot;$(MSBuildProjectDirectory)\..\tools\check_attachment_profile.py&quot; --bundle-root &quot;$(MSBuildProjectDirectory)\..\tools\native-python\anim_batch_mod&quot; --source-root &quot;$(MSBuildProjectDirectory)\..\HD2PhysBoneCompat\src&quot;" />
   </Target>
 </Project>

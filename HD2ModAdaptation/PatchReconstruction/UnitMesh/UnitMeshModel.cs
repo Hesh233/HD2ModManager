@@ -51,6 +51,7 @@ public sealed record UnitLocalTransform(
 
 public sealed record UnitTransformMatrix(IReadOnlyList<float> Values);
 
+/// <summary>Native dense-table entry: Increment is 0 for the first record, then 1; ParentIndex is absolute.</summary>
 public sealed record UnitTransformEntry(ushort Increment, ushort ParentIndex);
 
 public sealed record UnitCustomizationInfo(

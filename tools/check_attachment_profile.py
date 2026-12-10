@@ -30,7 +30,7 @@ def check_physics_sources(info, source_root):
         raise ValueError('Physics route policy is missing/stale')
     return True
 
-def check(bundle, source_policy=None):
+def check(bundle, source_policy=None, source_root=None):
     bundle=Path(bundle).resolve();info=json.loads((bundle/'build-info.json').read_text(encoding='utf-8-sig'))
     for key in ('runtimeCompanionVersion','luaVersion','attachmentRepairPolicyVersion'):
         if info.get(key)!=VERSION:raise ValueError('Missing/stale '+key)
@@ -49,19 +49,22 @@ def check(bundle, source_policy=None):
     policy=bundle/'attachment_repair_policy.json';d=json.loads(policy.read_text(encoding='utf-8-sig'))
     if d['version']!=VERSION or d['schema']!='hd2-attachment-repair-policy-v1' or sha(policy)!=info['attachmentRepairPolicySha256']:
         raise ValueError('Production repair profile hash/version mismatch')
-    if source_policy and policy.read_bytes()!=Path(source_policy).read_bytes():raise ValueError('Source/bundled repair policy drift')
+    # --source-policy 为兼容旧调用点保留；双骨架资源已删除后改由 --source-root 直接指向
+    # HD2PhysBoneCompat/src（物理路线源文件校验与挂点修复策略无关）。
+    if source_policy and Path(source_policy).exists() and policy.read_bytes()!=Path(source_policy).read_bytes():raise ValueError('Source/bundled repair policy drift')
     for name in ('runtime_companions.py','attachment_repair_profile.py'):
         tree=ast.parse((bundle/name).read_text(encoding='utf-8-sig'))
         versions=[n.value.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name)and t.id=='VERSION' for t in n.targets)]
         if versions!=[VERSION]:raise ValueError('Production profile/compiler version drift: '+name)
-    if source_policy:
-        check_physics_sources(info, Path(source_policy).resolve().parents[1])
+    root=source_root or (Path(source_policy).resolve().parents[1] if source_policy else None)
+    if root:
+        check_physics_sources(info, Path(root))
     return dict(status='PASS',managerVersion=MANAGER_VERSION,repairVersion=VERSION,policySha256=sha(policy),consumers=len(d['fixedConsumers']),allowedConsumers=len(d['allowedConsumers']),skeletonPresetHashesValidated=True)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--bundle-root',type=Path);p.add_argument('--manager-root',type=Path);p.add_argument('--source-policy',type=Path);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--bundle-root',type=Path);p.add_argument('--manager-root',type=Path);p.add_argument('--source-policy',type=Path);p.add_argument('--source-root',type=Path);a=p.parse_args()
     try:
         bundle=a.bundle_root or a.manager_root/'anim_batch_mod'
-        result=check(bundle,a.source_policy)
+        result=check(bundle,a.source_policy,a.source_root)
         if a.manager_root and (a.manager_root/'config.toml').read_bytes()!=(bundle/'config.toml').read_bytes():raise ValueError('Root/bundled config mismatch; preserve user configuration')
         if a.manager_root and sha(a.manager_root/'config/attachment-fix.json')!=json.loads((bundle/'build-info.json').read_text(encoding='utf-8-sig'))['attachmentFixConfigSha256']:raise ValueError('Active bone configuration hash mismatch')
         print(json.dumps(result))

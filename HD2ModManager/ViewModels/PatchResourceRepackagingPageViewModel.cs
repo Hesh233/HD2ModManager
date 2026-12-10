@@ -13,6 +13,7 @@ public sealed class PatchResourceRepackagingPageViewModel : PageViewModel
     private readonly ModLibraryService _library;
     private readonly NotificationService? _notifications;
     private readonly BackgroundTaskService? _backgroundTasks;
+    private readonly ProfileService? _profiles;
     private readonly IPatchResourceRepackagingService _repackaging;
     private readonly string _sourceModId;
     private readonly List<PatchResourceRepackagingModItem> _allModItems = [];
@@ -36,12 +37,14 @@ public sealed class PatchResourceRepackagingPageViewModel : PageViewModel
         ModLibraryService library,
         string sourceModId,
         NotificationService? notifications = null,
-        BackgroundTaskService? backgroundTasks = null)
+        BackgroundTaskService? backgroundTasks = null,
+        ProfileService? profiles = null)
     {
         _library = library;
         _sourceModId = sourceModId;
         _notifications = notifications;
         _backgroundTasks = backgroundTasks;
+        _profiles = profiles;
         _repackaging = CoreServices.CreatePatchResourceRepackagingService();
         Title = "Patch 资源重打包";
 
@@ -368,7 +371,7 @@ public sealed class PatchResourceRepackagingPageViewModel : PageViewModel
             var output = await _repackaging.WriteAsync(selected, outputRoot, task?.CancellationToken ?? CancellationToken.None).ConfigureAwait(true);
             if (importToLibrary)
             {
-                var importer = new ImportService(_library, informationCenter: _library.InformationCenter);
+                var importer = new ImportService(_library, informationCenter: _library.InformationCenter, profiles: _profiles);
                 await importer.ImportPathAsync(output, task?.CancellationToken ?? CancellationToken.None).ConfigureAwait(true);
                 TryDeleteTemporaryDirectory(outputRoot);
                 State = "Patch 资源已生成并导入 Mod 库。";

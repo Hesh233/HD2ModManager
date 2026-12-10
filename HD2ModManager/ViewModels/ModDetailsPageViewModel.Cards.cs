@@ -18,6 +18,7 @@ public sealed record ModDetailsCardState(
     bool IsDecoration,
     bool CanShowDecorationPlan,
     bool IsVpkMod,
+    bool ShowPrimarySkeletonCard,
     bool ShowVpkComponentCard,
     bool ShowUserStatusCard,
     bool ShowOutdatedCompatibility);
@@ -27,6 +28,7 @@ public static class ModDetailsCardLayout
     public const string HeaderCardId = "mod-header";
     public const string DescriptionCardId = "mod-description";
     public const string SectionalActionsCardId = "sectional-actions";
+    public const string PrimarySkeletonCardId = "primary-skeleton";
     public const string VpkComponentsCardId = "vpk-components";
     public const string UserStatusCardId = "user-status";
     public const string AssetTagsCardId = "asset-tags";
@@ -43,6 +45,7 @@ public static class ModDetailsCardLayout
             // 这张卡里放的是"这个 Mod 能做什么"，与 VPK 无关（sectional 类 Mod 也在用它）。
             // 标题只在需要区分时才给，这里不给——它上面那张已经是 ModHeader 了。
             new CardDescriptor(SectionalActionsCardId, CardKind.SectionalActions, data) { Order = 40 },
+            new CardDescriptor(PrimarySkeletonCardId, CardKind.PrimarySkeleton, data) { Order = 45, Title = "骨架动画配套" },
             new CardDescriptor(VpkComponentsCardId, CardKind.VpkComponents, data)
             {
                 Order = 50,
@@ -68,6 +71,7 @@ public static class ModDetailsCardLayout
                 HeaderCardId => true,
                 DescriptionCardId => state.HasDescription,
                 SectionalActionsCardId => state.IsVpkMod,
+                PrimarySkeletonCardId => state.ShowPrimarySkeletonCard,
                 VpkComponentsCardId => state.ShowVpkComponentCard,
                 UserStatusCardId => state.ShowUserStatusCard,
                 AssetTagsCardId => state.CanUsePatchTools,
@@ -112,6 +116,7 @@ public partial class ModDetailsPageViewModel
         IsDecoration: IsDecoration,
         CanShowDecorationPlan: CanShowDecorationPlan,
         IsVpkMod: IsVpkMod,
+        ShowPrimarySkeletonCard: ShowPrimarySkeletonCard,
         ShowVpkComponentCard: ShowVpkComponentCard,
         ShowUserStatusCard: ShowUserStatusCard,
         ShowOutdatedCompatibility: ShowOutdatedCompatibility);

@@ -43,7 +43,9 @@ public sealed class PatchFileIndexBuilder : IPatchFileIndexBuilder
 			var deployable = ModDeployableFiles.Resolve(nodeDir, _parser);
 			if (deployable.SkipReason is not null)
 			{
-				issues.Add(new CoreIssue(CoreIssueSeverity.Warning, "ModNotDeployable", deployable.SkipReason, nodeDir, node.Id));
+				var nativeFirst = NativeFirstArmorMode.AppliesTo(nodeDir);
+				issues.Add(new CoreIssue(nativeFirst ? CoreIssueSeverity.Error : CoreIssueSeverity.Warning,
+					nativeFirst ? "NativeFirstArmorInvalid" : "ModNotDeployable", deployable.SkipReason, nodeDir, node.Id));
 				byNode[node.Id] = Array.Empty<IndexedPatchFile>();
 				continue;
 			}
@@ -129,7 +131,8 @@ public sealed class PatchFileIndexBuilder : IPatchFileIndexBuilder
 				}
 			}
 
-			PreserveCustomModelSource(nodeDir, node.Id, files, issues, cancellationToken);
+			if (!NativeFirstArmorMode.AppliesTo(nodeDir))
+				PreserveCustomModelSource(nodeDir, node.Id, files, issues, cancellationToken);
 
 			byNode[node.Id] = files
 				.OrderBy(f => f.ArchiveHex16, StringComparer.OrdinalIgnoreCase)

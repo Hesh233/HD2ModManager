@@ -74,4 +74,78 @@ public sealed class SingleSkeletonAnimationReportTests
         Assert.Throws<InvalidDataException>(()=>SingleSkeletonAnimationReport.Validate(JsonSerializer.Serialize(r)));
     }
 
+
+    private static Dictionary<string, object> UpdatedPlaybackReport(int clips = 3353)
+    {
+        var report = OptimizedReport();
+        report["pipelineVersion"] = "1.0.22";
+        report["fingerSegmentPolicy"] = "native-axis-source-length-finger-chain-v1";
+        report["playbackRevision"] = "normal-reference-r3-20261208";
+        report["referencePlaybackSha256"] = "dd36fd0305cb937603863d79e9ba43073fad75005bb4ed33f85a4900f65dfee0";
+        report["referencePlaybackBundleSha256"] = "42098c31e53f919132393066fb98f0e59087936cc4fa7f120817f3fb930eab91";
+        report["referencePlaybackClips"] = 3353;
+        report["available_animations"] = 3353;
+        report["boneCount"] = 91;
+        report["channelCount"] = 91;
+        report["expected_animations"] = clips;
+        report["animations"] = Enumerable.Range(0, clips).Select(i => new { id = i.ToString() }).ToArray();
+        var compaction = (Dictionary<string, object>)report["animationCompaction"];
+        compaction["clips"] = clips;
+        compaction["additiveClips"] = clips == 3353 ? 203 : 0;
+        compaction["normalClips"] = clips - (int)compaction["additiveClips"];
+        if (clips < 3353) report["sampleOnly"] = true;
+        return report;
+    }
+
+    [Fact]
+    public void UpdatedPlaybackReportIsAccepted()
+        => SingleSkeletonAnimationReport.Validate(JsonSerializer.Serialize(UpdatedPlaybackReport()));
+
+    [Fact]
+    public void UpdatedPlaybackSamplingIsOnlyAcceptedInDiagnosticBuilds()
+    {
+        var json = JsonSerializer.Serialize(UpdatedPlaybackReport(clips: 2));
+        SingleSkeletonAnimationReport.Validate(json, allowSample: true);
+        Assert.Throws<InvalidDataException>(() => SingleSkeletonAnimationReport.Validate(json));
+    }
+
+    [Theory]
+    [InlineData("pipelineVersion", "1.0.21")]
+    [InlineData("playbackRevision", "normal-reference-r2")]
+    [InlineData("playbackRevision", "normal-reference-r4")]
+    [InlineData("referencePlaybackSha256", "4030765f8066141df8ecd0440322d128a4827d2cf9f5064a3a918b34eaefbf18")]
+    [InlineData("referencePlaybackBundleSha256", "5df2f22b11bba8b30ffa4a231c6c56949ada67b66d56b429482e260e052ddc5a")]
+    [InlineData("boneCount", 90)]
+    [InlineData("channelCount", 90)]
+    [InlineData("referencePlaybackClips", 3180)]
+    [InlineData("available_animations", 3180)]
+    [InlineData("expected_animations", 3352)]
+    [InlineData("fingerSegmentPolicy", "wrong")]
+    [InlineData("preserveRetainedKeyBytes", false)]
+    public void UpdatedPlaybackRejectsMixedOrIncompleteContracts(string field, object value)
+    {
+        var report = UpdatedPlaybackReport();
+        report[field] = value;
+        Assert.Throws<InvalidDataException>(() => SingleSkeletonAnimationReport.Validate(JsonSerializer.Serialize(report)));
+    }
+
+    [Fact]
+    public void UpdatedPlaybackCannotOmitGeneratedChannelCount()
+    {
+        var report = UpdatedPlaybackReport();
+        report.Remove("channelCount");
+        Assert.Throws<InvalidDataException>(() => SingleSkeletonAnimationReport.Validate(JsonSerializer.Serialize(report)));
+    }
+
+    [Fact]
+    public void UpdatedPlaybackStillRequiresVerifiedCompactionAndFourIkChains()
+    {
+        var report = UpdatedPlaybackReport();
+        var compaction = (Dictionary<string, object>)report["animationCompaction"];
+        compaction["verified"] = false;
+        Assert.Throws<InvalidDataException>(() => SingleSkeletonAnimationReport.Validate(JsonSerializer.Serialize(report)));
+        compaction["verified"] = true;
+        ((Dictionary<string, object>)report["ikChains"]).Remove("l_foot");
+        Assert.Throws<InvalidDataException>(() => SingleSkeletonAnimationReport.Validate(JsonSerializer.Serialize(report)));
+    }
 }

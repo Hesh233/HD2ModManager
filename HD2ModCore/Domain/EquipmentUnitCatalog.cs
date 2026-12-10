@@ -38,6 +38,15 @@ public sealed record EquipmentUnitPart(
 	// Culling geometry changes what the player can see, but must be written back to
 	// a culling MeshInfo rather than treated as an ordinary display LOD.
 	public bool IsCullingMesh { get; init; }
+	/// <summary>
+	/// 来源侧几何签名（section 指纹的有序集合）。空 = 未知。
+	/// <para>
+	/// 只用于换甲时的"身形可互换"判定：目标护甲只有通用(<c>Any</c>)格、来源却按健壮/纤细
+	/// 拆了多个 Unit 时，只有在几何签名完全一致时才能把其中一个写进通用格；
+	/// 签名不同说明是**真的两套几何**，不能猜，必须保留"没有落点"的提示。
+	/// </para>
+	/// </summary>
+	public string? GeometrySignature { get; init; }
 	public long StoredBytes { get; init; }
 	public int VertexCount { get; init; }
 	public int TriangleCount { get; init; }
